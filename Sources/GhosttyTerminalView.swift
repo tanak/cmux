@@ -1903,7 +1903,6 @@ class GhosttyApp {
         loadLegacyGhosttyConfigIfNeeded(config)
         ghostty_config_load_recursive_files(config)
         loadCmuxAppSupportGhosttyConfigIfNeeded(config)
-        applyResolvedThemeColorsIfNeeded(config)
         loadCJKFontFallbackIfNeeded(config)
         let useHostLayerBackground = !hasConfiguredBackgroundImage(config)
         usesHostLayerBackground = useHostLayerBackground
@@ -1953,39 +1952,6 @@ class GhosttyApp {
         )
 
         ghostty_config_finalize(config)
-    }
-
-    private func applyResolvedThemeColorsIfNeeded(_ config: ghostty_config_t) {
-        let resolved = GhosttyConfig.load(useCache: false)
-
-        var lines: [String] = [
-            "background = \(resolved.backgroundColor.hexString())",
-            "background-opacity = \(String(format: "%.3f", resolved.backgroundOpacity))",
-            "foreground = \(resolved.foregroundColor.hexString())",
-            "cursor-color = \(resolved.cursorColor.hexString())",
-            "cursor-text = \(resolved.cursorTextColor.hexString())",
-            "selection-background = \(resolved.selectionBackground.hexString())",
-            "selection-foreground = \(resolved.selectionForeground.hexString())",
-        ]
-
-        for index in resolved.palette.keys.sorted() {
-            guard let color = resolved.palette[index] else { continue }
-            lines.append("palette = \(index)=\(color.hexString())")
-        }
-
-        let tmpURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("cmux-ghostty-resolved-theme-\(UUID().uuidString).conf")
-        do {
-            try lines.joined(separator: "\n").write(to: tmpURL, atomically: true, encoding: .utf8)
-            defer { try? FileManager.default.removeItem(at: tmpURL) }
-            tmpURL.path.withCString { path in
-                ghostty_config_load_file(config, path)
-            }
-        } catch {
-            #if DEBUG
-            Self.initLog("failed to write resolved theme config: \(error)")
-            #endif
-        }
     }
 
     /// When the user has not configured `font-codepoint-map` for CJK ranges
@@ -6140,6 +6106,17 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         }
     }
 
+    private func refreshKeyboardCopyModeCursorSelectionFromGhosttyCursor(surface: ghostty_surface_t) {
+        guard !keyboardCopyModeVisualActive, !keyboardCopyModeVisualLineActive else { return }
+        guard ghostty_surface_select_cursor_cell(surface) else { return }
+        if let cursorCell = keyboardCopyModeCurrentSelectionCell(surface: surface) {
+            updateKeyboardCopyModeCursorState(cursorCell: cursorCell)
+        }
+#if DEBUG
+        logKeyboardCopyModeState("refreshCursorFromGhostty", surface: surface)
+#endif
+    }
+
     private func moveKeyboardCopyModeCursor(
         surface: ghostty_surface_t,
         direction: TerminalKeyboardCopyModeSelectionMove,
@@ -6198,13 +6175,6 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         logKeyboardCopyModeState("selectViewportLineRange", surface: surface)
 #endif
         return true
-    }
-
-    private func refreshKeyboardCopyModeCursorAfterViewportChange(surface: ghostty_surface_t) {
-        // In visual modes the user owns the selection range; outside visual
-        // modes we keep the 1-cell cursor selection visible after viewport
-        // movement such as search jumps and page scrolls.
-        restoreKeyboardCopyModeCursorSelection(surface: surface)
     }
 
     private func adjustKeyboardCopyModeLineSelection(
@@ -6346,33 +6316,31 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             setKeyboardCopyModeActive(false)
         case let .scrollLines(delta):
             _ = performBindingAction("scroll_page_lines:\(delta * count)")
-            refreshKeyboardCopyModeCursorAfterViewportChange(surface: surface)
+            refreshKeyboardCopyModeCursorSelectionFromGhosttyCursor(surface: surface)
         case let .scrollPage(delta):
             performBindingAction(delta > 0 ? "scroll_page_down" : "scroll_page_up", repeatCount: count)
-            refreshKeyboardCopyModeCursorAfterViewportChange(surface: surface)
+            refreshKeyboardCopyModeCursorSelectionFromGhosttyCursor(surface: surface)
         case let .scrollHalfPage(delta):
             let fraction = delta > 0 ? 0.5 : -0.5
             performBindingAction("scroll_page_fractional:\(fraction)", repeatCount: count)
-            refreshKeyboardCopyModeCursorAfterViewportChange(surface: surface)
+            refreshKeyboardCopyModeCursorSelectionFromGhosttyCursor(surface: surface)
         case .scrollToTop:
-            keyboardCopyModeViewportRow = 0
             _ = performBindingAction("scroll_to_top")
-            refreshKeyboardCopyModeCursorAfterViewportChange(surface: surface)
+            refreshKeyboardCopyModeCursorSelectionFromGhosttyCursor(surface: surface)
         case .scrollToBottom:
-            keyboardCopyModeViewportRow = max(Int(ghostty_surface_size(surface).rows) - 1, 0)
             _ = performBindingAction("scroll_to_bottom")
-            refreshKeyboardCopyModeCursorAfterViewportChange(surface: surface)
+            refreshKeyboardCopyModeCursorSelectionFromGhosttyCursor(surface: surface)
         case let .jumpToPrompt(delta):
             _ = performBindingAction("jump_to_prompt:\(delta * count)")
-            refreshKeyboardCopyModeCursorAfterViewportChange(surface: surface)
+            refreshKeyboardCopyModeCursorSelectionFromGhosttyCursor(surface: surface)
         case .startSearch:
             _ = performBindingAction("start_search")
         case .searchNext:
             performBindingAction("navigate_search:next", repeatCount: count)
-            refreshKeyboardCopyModeCursorAfterViewportChange(surface: surface)
+            refreshKeyboardCopyModeCursorSelectionFromGhosttyCursor(surface: surface)
         case .searchPrevious:
             performBindingAction("navigate_search:previous", repeatCount: count)
-            refreshKeyboardCopyModeCursorAfterViewportChange(surface: surface)
+            refreshKeyboardCopyModeCursorSelectionFromGhosttyCursor(surface: surface)
         case let .moveCursor(direction):
             moveKeyboardCopyModeCursor(surface: surface, direction: direction, repeatCount: count)
         case let .adjustSelection(direction):

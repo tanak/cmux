@@ -360,16 +360,22 @@ struct WorkspaceContentView: View {
             refreshGhosttyAppearanceConfig(reason: "colorSchemeChanged:\(oldValue)->\(newValue)")
         }
         .onReceive(NotificationCenter.default.publisher(for: .ghosttyDefaultBackgroundDidChange)) { notification in
-            let payloadHex = (notification.userInfo?[GhosttyNotificationKey.backgroundColor] as? NSColor)?.hexString() ?? "nil"
+            let payloadColor = notification.userInfo?[GhosttyNotificationKey.backgroundColor] as? NSColor
+            let payloadHex = payloadColor?.hexString() ?? "nil"
             let eventId = (notification.userInfo?[GhosttyNotificationKey.backgroundEventId] as? NSNumber)?.uint64Value
             let source = (notification.userInfo?[GhosttyNotificationKey.backgroundSource] as? String) ?? "nil"
+            let backgroundOverride =
+                source.hasPrefix("action.color_change.")
+                ? payloadColor
+                : nil
             logTheme(
                 "theme notification workspace=\(workspace.id.uuidString) event=\(eventId.map(String.init) ?? "nil") source=\(source) payload=\(payloadHex) appBg=\(GhosttyApp.shared.defaultBackgroundColor.hexString()) appOpacity=\(String(format: "%.3f", GhosttyApp.shared.defaultBackgroundOpacity))"
             )
             // Payload ordering can lag across rapid config/theme updates.
-            // Only explicit runtime overrides should replace the loaded theme background.
+            // Only runtime color-change notifications should override the loaded theme background.
             refreshGhosttyAppearanceConfig(
                 reason: "ghosttyDefaultBackgroundDidChange",
+                backgroundOverride: backgroundOverride,
                 backgroundEventId: eventId,
                 backgroundSource: source,
                 notificationPayloadHex: payloadHex
