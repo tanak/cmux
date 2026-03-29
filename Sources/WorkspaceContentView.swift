@@ -367,8 +367,7 @@ struct WorkspaceContentView: View {
                 "theme notification workspace=\(workspace.id.uuidString) event=\(eventId.map(String.init) ?? "nil") source=\(source) payload=\(payloadHex) appBg=\(GhosttyApp.shared.defaultBackgroundColor.hexString()) appOpacity=\(String(format: "%.3f", GhosttyApp.shared.defaultBackgroundOpacity))"
             )
             // Payload ordering can lag across rapid config/theme updates.
-            // Resolve from GhosttyApp.shared.defaultBackgroundColor to keep tabs aligned
-            // with Ghostty's current runtime theme.
+            // Only explicit runtime overrides should replace the loaded theme background.
             refreshGhosttyAppearanceConfig(
                 reason: "ghosttyDefaultBackgroundDidChange",
                 backgroundEventId: eventId,
@@ -605,9 +604,8 @@ struct WorkspaceContentView: View {
             resolvedBackground = backgroundOverride
             defaultBackgroundHex = "skipped"
         } else {
-            let fallback = defaultBackground()
-            resolvedBackground = fallback
-            defaultBackgroundHex = fallback.hexString()
+            resolvedBackground = next.backgroundColor
+            defaultBackgroundHex = defaultBackground().hexString()
         }
 
         next.backgroundColor = resolvedBackground

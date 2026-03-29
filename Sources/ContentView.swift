@@ -3672,7 +3672,7 @@ struct ContentView: View {
                 window.isOpaque = false
                 // Keep the window clear whenever translucency is active. Relying only on
                 // terminal focus-driven updates can leave stale opaque window fills.
-                window.backgroundColor = NSColor.white.withAlphaComponent(0.001)
+                window.backgroundColor = currentThemeBackground.withAlphaComponent(0.001)
                 // Configure contentView hierarchy for transparency.
                 if let contentView = window.contentView {
                     makeViewHierarchyTransparent(contentView)

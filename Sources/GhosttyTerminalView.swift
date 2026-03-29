@@ -44,10 +44,11 @@ func cmuxShouldUseClearWindowBackground(for opacity: Double) -> Bool {
     cmuxShouldUseTransparentBackgroundWindow() || opacity < 0.999
 }
 
-private func cmuxTransparentWindowBaseColor() -> NSColor {
+private func cmuxTransparentWindowBaseColor(fallback: NSColor) -> NSColor {
     // A tiny non-zero alpha matches Ghostty's window compositing behavior on macOS and
     // avoids visual artifacts that can happen with a fully clear window background.
-    NSColor.white.withAlphaComponent(0.001)
+    // Use the terminal background hue so any transient renderer gap doesn't flash white.
+    fallback.withAlphaComponent(0.001)
 }
 
 // `flagsChanged` is used for both modifier presses and releases on macOS.
@@ -1037,9 +1038,11 @@ enum TerminalKeyboardCopyModeSelectionMove: String, Equatable {
 enum TerminalKeyboardCopyModeAction: Equatable {
     case exit
     case startSelection
+    case startLineSelection
     case clearSelection
     case copyAndExit
     case copyLineAndExit
+    case moveCursor(TerminalKeyboardCopyModeSelectionMove)
     case scrollLines(Int)
     case scrollPage(Int)
     case scrollHalfPage(Int)
@@ -1085,6 +1088,12 @@ private var terminalKeyTableIndicatorAccessibilityLabel: String {
 
 private func terminalKeyboardCopyModeClampCount(_ value: Int) -> Int {
     min(max(value, 1), terminalKeyboardCopyModeMaxCount)
+}
+
+private struct TerminalKeyboardCopyModeCursorCell: Equatable {
+    var row: Int
+    var column: Int
+    var topLeft: CGPoint
 }
 
 private func terminalKeyTableIndicatorText(_ name: String) -> String {
@@ -1144,7 +1153,8 @@ func terminalKeyboardCopyModeAction(
     keyCode: UInt16,
     charactersIgnoringModifiers: String?,
     modifierFlags: NSEvent.ModifierFlags,
-    hasSelection: Bool
+    hasSelection: Bool,
+    cursorVisible: Bool
 ) -> TerminalKeyboardCopyModeAction? {
     let normalized = terminalKeyboardCopyModeNormalizedModifiers(modifierFlags)
     let chars = terminalKeyboardCopyModeChars(charactersIgnoringModifiers)
@@ -1155,21 +1165,33 @@ func terminalKeyboardCopyModeAction(
 
     switch keyCode {
     case 126: // Up
-        return hasSelection ? .adjustSelection(.up) : .scrollLines(-1)
+        return hasSelection ? .adjustSelection(.up) : (cursorVisible ? .moveCursor(.up) : nil)
     case 125: // Down
-        return hasSelection ? .adjustSelection(.down) : .scrollLines(1)
+        return hasSelection ? .adjustSelection(.down) : (cursorVisible ? .moveCursor(.down) : nil)
     case 123: // Left
-        return hasSelection ? .adjustSelection(.left) : nil
+        if hasSelection {
+            return .adjustSelection(.left)
+        }
+        return cursorVisible ? .moveCursor(.left) : nil
     case 124: // Right
-        return hasSelection ? .adjustSelection(.right) : nil
+        if hasSelection {
+            return .adjustSelection(.right)
+        }
+        return cursorVisible ? .moveCursor(.right) : nil
     case 116: // Page Up
         return hasSelection ? .adjustSelection(.pageUp) : .scrollPage(-1)
     case 121: // Page Down
         return hasSelection ? .adjustSelection(.pageDown) : .scrollPage(1)
     case 115: // Home
-        return hasSelection ? .adjustSelection(.home) : .scrollToTop
+        if hasSelection {
+            return .adjustSelection(.home)
+        }
+        return cursorVisible ? .moveCursor(.home) : .scrollToTop
     case 119: // End
-        return hasSelection ? .adjustSelection(.end) : .scrollToBottom
+        if hasSelection {
+            return .adjustSelection(.end)
+        }
+        return cursorVisible ? .moveCursor(.end) : .scrollToBottom
     default:
         break
     }
@@ -1202,6 +1224,9 @@ func terminalKeyboardCopyModeAction(
     case "q":
         return .exit
     case "v":
+        if normalized == [.shift] {
+            return hasSelection ? .clearSelection : .startLineSelection
+        }
         return hasSelection ? .clearSelection : .startSelection
     case "y":
         if normalized == [.shift], !hasSelection {
@@ -1209,13 +1234,19 @@ func terminalKeyboardCopyModeAction(
         }
         return hasSelection ? .copyAndExit : nil
     case "j":
-        return hasSelection ? .adjustSelection(.down) : .scrollLines(1)
+        return hasSelection ? .adjustSelection(.down) : (cursorVisible ? .moveCursor(.down) : nil)
     case "k":
-        return hasSelection ? .adjustSelection(.up) : .scrollLines(-1)
+        return hasSelection ? .adjustSelection(.up) : (cursorVisible ? .moveCursor(.up) : nil)
     case "h":
-        return hasSelection ? .adjustSelection(.left) : nil
+        if hasSelection {
+            return .adjustSelection(.left)
+        }
+        return cursorVisible ? .moveCursor(.left) : nil
     case "l":
-        return hasSelection ? .adjustSelection(.right) : nil
+        if hasSelection {
+            return .adjustSelection(.right)
+        }
+        return cursorVisible ? .moveCursor(.right) : nil
     case "g":
         if normalized == [.shift] {
             return hasSelection ? .adjustSelection(.end) : .scrollToBottom
@@ -1223,10 +1254,16 @@ func terminalKeyboardCopyModeAction(
         // Bare "g" is a prefix key (e.g. gg); handled in resolve.
         return nil
     case "0", "^":
-        return hasSelection ? .adjustSelection(.beginningOfLine) : nil
+        if hasSelection {
+            return .adjustSelection(.beginningOfLine)
+        }
+        return cursorVisible ? .moveCursor(.beginningOfLine) : nil
     case "$", "4":
         guard chars == "$" || normalized == [.shift] else { return nil }
-        return hasSelection ? .adjustSelection(.endOfLine) : nil
+        if hasSelection {
+            return .adjustSelection(.endOfLine)
+        }
+        return cursorVisible ? .moveCursor(.endOfLine) : nil
     case "{", "[":
         guard chars == "{" || normalized == [.shift] else { return nil }
         return .jumpToPrompt(-1)
@@ -1247,6 +1284,7 @@ func terminalKeyboardCopyModeResolve(
     charactersIgnoringModifiers: String?,
     modifierFlags: NSEvent.ModifierFlags,
     hasSelection: Bool,
+    cursorVisible: Bool,
     state: inout TerminalKeyboardCopyModeInputState
 ) -> TerminalKeyboardCopyModeResolution {
     let normalized = terminalKeyboardCopyModeNormalizedModifiers(modifierFlags)
@@ -1311,7 +1349,8 @@ func terminalKeyboardCopyModeResolve(
         keyCode: keyCode,
         charactersIgnoringModifiers: charactersIgnoringModifiers,
         modifierFlags: modifierFlags,
-        hasSelection: hasSelection
+        hasSelection: hasSelection,
+        cursorVisible: cursorVisible
     ) else {
         state.reset()
         return .consume
@@ -1634,19 +1673,6 @@ class GhosttyApp {
         }
     }
 
-    private static func dumpConfigDiagnostics(_ config: ghostty_config_t, label: String) {
-        let count = Int(ghostty_config_diagnostics_count(config))
-        guard count > 0 else {
-            initLog("ghostty diagnostics (\(label)): none")
-            return
-        }
-        initLog("ghostty diagnostics (\(label)): count=\(count)")
-        for i in 0..<count {
-            let diag = ghostty_config_get_diagnostic(config, UInt32(i))
-            let msg = diag.message.flatMap { String(cString: $0) } ?? "(null)"
-            initLog("  [\(i)] \(msg)")
-        }
-    }
     #endif
 
     private func initializeGhostty() {
@@ -1772,11 +1798,6 @@ class GhosttyApp {
             self.app = created
             self.config = primaryConfig
         } else {
-            #if DEBUG
-            Self.initLog("ghostty_app_new(primary) failed; attempting fallback config")
-            Self.dumpConfigDiagnostics(primaryConfig, label: "primary")
-            #endif
-
             // If the user config is invalid, prefer a minimal fallback configuration so
             // cmux still launches with working terminals.
             ghostty_config_free(primaryConfig)
@@ -1803,10 +1824,6 @@ class GhosttyApp {
             updateDefaultBackground(from: fallbackConfig, source: "initialize.fallbackConfig")
 
             guard let created = ghostty_app_new(&runtimeConfig, fallbackConfig) else {
-                #if DEBUG
-                Self.initLog("ghostty_app_new(fallback) failed")
-                Self.dumpConfigDiagnostics(fallbackConfig, label: "fallback")
-                #endif
                 print("Failed to create ghostty app")
                 ghostty_config_free(fallbackConfig)
                 return
@@ -1886,6 +1903,7 @@ class GhosttyApp {
         loadLegacyGhosttyConfigIfNeeded(config)
         ghostty_config_load_recursive_files(config)
         loadCmuxAppSupportGhosttyConfigIfNeeded(config)
+        applyResolvedThemeColorsIfNeeded(config)
         loadCJKFontFallbackIfNeeded(config)
         let useHostLayerBackground = !hasConfiguredBackgroundImage(config)
         usesHostLayerBackground = useHostLayerBackground
@@ -1935,6 +1953,39 @@ class GhosttyApp {
         )
 
         ghostty_config_finalize(config)
+    }
+
+    private func applyResolvedThemeColorsIfNeeded(_ config: ghostty_config_t) {
+        let resolved = GhosttyConfig.load(useCache: false)
+
+        var lines: [String] = [
+            "background = \(resolved.backgroundColor.hexString())",
+            "background-opacity = \(String(format: "%.3f", resolved.backgroundOpacity))",
+            "foreground = \(resolved.foregroundColor.hexString())",
+            "cursor-color = \(resolved.cursorColor.hexString())",
+            "cursor-text = \(resolved.cursorTextColor.hexString())",
+            "selection-background = \(resolved.selectionBackground.hexString())",
+            "selection-foreground = \(resolved.selectionForeground.hexString())",
+        ]
+
+        for index in resolved.palette.keys.sorted() {
+            guard let color = resolved.palette[index] else { continue }
+            lines.append("palette = \(index)=\(color.hexString())")
+        }
+
+        let tmpURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cmux-ghostty-resolved-theme-\(UUID().uuidString).conf")
+        do {
+            try lines.joined(separator: "\n").write(to: tmpURL, atomically: true, encoding: .utf8)
+            defer { try? FileManager.default.removeItem(at: tmpURL) }
+            tmpURL.path.withCString { path in
+                ghostty_config_load_file(config, path)
+            }
+        } catch {
+            #if DEBUG
+            Self.initLog("failed to write resolved theme config: \(error)")
+            #endif
+        }
     }
 
     /// When the user has not configured `font-codepoint-map` for CJK ranges
@@ -3408,7 +3459,8 @@ class GhosttyApp {
     private func applyBackgroundToKeyWindow() {
         guard let window = activeMainWindow() else { return }
         if cmuxShouldUseClearWindowBackground(for: defaultBackgroundOpacity) {
-            window.backgroundColor = cmuxTransparentWindowBaseColor()
+            let color = defaultBackgroundColor.withAlphaComponent(defaultBackgroundOpacity)
+            window.backgroundColor = cmuxTransparentWindowBaseColor(fallback: color)
             window.isOpaque = false
             applyWindowBlurIfNeeded(window)
             if backgroundLogEnabled {
@@ -5309,11 +5361,14 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
     private var keyboardCopyModeConsumedKeyUps: Set<UInt16> = []
     private var keyboardCopyModeInputState = TerminalKeyboardCopyModeInputState()
     private var keyboardCopyModeViewportRow: Int?
+    private var keyboardCopyModeCursorColumn: Int?
     /// Tracks whether the user has explicitly entered visual selection mode (v).
     /// Separate from Ghostty's `has_selection` because copy mode always maintains
     /// a 1-cell selection as a visible cursor. This flag determines whether
     /// movements should extend the selection (visual) or scroll the viewport.
     private var keyboardCopyModeVisualActive = false
+    private var keyboardCopyModeVisualLineActive = false
+    private var keyboardCopyModeSelectionAnchorRow: Int?
     fileprivate var isKeyboardCopyModeActive: Bool { keyboardCopyModeActive }
     fileprivate var currentKeyStateIndicatorText: String? {
         if let name = keyTables.last {
@@ -5481,7 +5536,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         applySurfaceBackground()
         let color = effectiveBackgroundColor()
         if cmuxShouldUseClearWindowBackground(for: color.alphaComponent) {
-            window.backgroundColor = cmuxTransparentWindowBaseColor()
+            window.backgroundColor = cmuxTransparentWindowBaseColor(fallback: color)
             window.isOpaque = false
             GhosttyApp.shared.applyWindowBlurIfNeeded(window)
         } else {
@@ -5873,15 +5928,15 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
 
     private func applySurfaceColorScheme(force: Bool = false) {
         guard let surface else { return }
-        let bestMatch = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
-        let scheme: ghostty_color_scheme_e = bestMatch == .darkAqua
-            ? GHOSTTY_COLOR_SCHEME_DARK
-            : GHOSTTY_COLOR_SCHEME_LIGHT
+        let effectiveBackground = backgroundColor ?? GhosttyApp.shared.defaultBackgroundColor
+        let scheme: ghostty_color_scheme_e = effectiveBackground.isLightColor
+            ? GHOSTTY_COLOR_SCHEME_LIGHT
+            : GHOSTTY_COLOR_SCHEME_DARK
         if !force, appliedColorScheme == scheme {
             if GhosttyApp.shared.backgroundLogEnabled {
                 let schemeLabel = scheme == GHOSTTY_COLOR_SCHEME_DARK ? "dark" : "light"
                 GhosttyApp.shared.logBackground(
-                    "surface color scheme tab=\(tabId?.uuidString ?? "nil") surface=\(terminalSurface?.id.uuidString ?? "nil") bestMatch=\(bestMatch?.rawValue ?? "nil") scheme=\(schemeLabel) force=\(force) applied=false"
+                    "surface color scheme tab=\(tabId?.uuidString ?? "nil") surface=\(terminalSurface?.id.uuidString ?? "nil") background=\(effectiveBackground.hexString()) scheme=\(schemeLabel) force=\(force) applied=false"
                 )
             }
             return
@@ -5891,7 +5946,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         if GhosttyApp.shared.backgroundLogEnabled {
             let schemeLabel = scheme == GHOSTTY_COLOR_SCHEME_DARK ? "dark" : "light"
             GhosttyApp.shared.logBackground(
-                "surface color scheme tab=\(tabId?.uuidString ?? "nil") surface=\(terminalSurface?.id.uuidString ?? "nil") bestMatch=\(bestMatch?.rawValue ?? "nil") scheme=\(schemeLabel) force=\(force) applied=true"
+                "surface color scheme tab=\(tabId?.uuidString ?? "nil") surface=\(terminalSurface?.id.uuidString ?? "nil") background=\(effectiveBackground.hexString()) scheme=\(schemeLabel) force=\(force) applied=true"
             )
         }
     }
@@ -5938,20 +5993,30 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
     private func setKeyboardCopyModeActive(_ active: Bool) {
         keyboardCopyModeInputState.reset()
         keyboardCopyModeVisualActive = false
+        keyboardCopyModeVisualLineActive = false
+        keyboardCopyModeSelectionAnchorRow = nil
         keyboardCopyModeActive = active
         if active, let surface {
-            keyboardCopyModeViewportRow = keyboardCopyModeSelectionAnchor(surface: surface)?.row
             _ = ghostty_surface_clear_selection_compat(surface)
-            if keyboardCopyModeViewportRow == nil {
-                keyboardCopyModeViewportRow = keyboardCopyModeImeViewportRow(surface: surface)
-            }
             // Create a 1-cell selection at the terminal cursor to serve as a
             // visible cursor indicator in copy mode.
             _ = ghostty_surface_select_cursor_cell_compat(surface)
+            if let cursorCell = keyboardCopyModeCurrentSelectionCell(surface: surface) {
+                updateKeyboardCopyModeCursorState(cursorCell: cursorCell)
+            } else {
+                keyboardCopyModeViewportRow = keyboardCopyModeImeViewportRow(surface: surface)
+                keyboardCopyModeCursorColumn = 0
+            }
         } else {
             keyboardCopyModeViewportRow = nil
+            keyboardCopyModeCursorColumn = nil
         }
         terminalSurface?.setKeyboardCopyModeActive(active)
+#if DEBUG
+        if let surface {
+            logKeyboardCopyModeState(active ? "enter" : "exit", surface: surface)
+        }
+#endif
     }
 
     private func performBindingAction(_ action: String, repeatCount: Int) {
@@ -5981,10 +6046,9 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         )
     }
 
-    private func keyboardCopyModeSelectionAnchor(surface: ghostty_surface_t) -> (row: Int, y: Double)? {
+    private func keyboardCopyModeCurrentSelectionCell(surface: ghostty_surface_t) -> TerminalKeyboardCopyModeCursorCell? {
         let size = ghostty_surface_size(surface)
         guard size.rows > 0, size.columns > 0 else { return nil }
-        guard ghostty_surface_select_cursor_cell_compat(surface) else { return nil }
 
         var text = ghostty_text_s()
         guard ghostty_surface_read_selection(surface, &text) else { return nil }
@@ -5992,20 +6056,186 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
 
         let rows = max(Int(size.rows), 1)
         let cols = max(Int(size.columns), 1)
-        let rawRow = Int(text.offset_start) / cols
+        let rawOffset = Int(text.offset_start)
+        let rawRow = rawOffset / cols
+        let rawColumn = rawOffset % cols
         let clampedRow = max(0, min(rows - 1, rawRow))
-        return (row: clampedRow, y: text.tl_px_y)
+        let clampedColumn = max(0, min(cols - 1, rawColumn))
+        return TerminalKeyboardCopyModeCursorCell(
+            row: clampedRow,
+            column: clampedColumn,
+            topLeft: CGPoint(x: text.tl_px_x, y: text.tl_px_y)
+        )
     }
 
-    private func refreshKeyboardCopyModeViewportRowFromVisibleAnchor(surface: ghostty_surface_t) {
-        // In visual mode the user owns the selection range; don't disturb it.
-        // Outside visual mode we keep a 1-cell cursor selection for visibility,
-        // so we still need to refresh the viewport row after scrolling.
-        guard !keyboardCopyModeVisualActive else { return }
-        guard let anchor = keyboardCopyModeSelectionAnchor(surface: surface) else { return }
-        keyboardCopyModeViewportRow = anchor.row
-        // Preserve the visible cursor indicator.
-        _ = ghostty_surface_select_cursor_cell_compat(surface)
+#if DEBUG
+    private func logKeyboardCopyModeState(_ label: String, surface: ghostty_surface_t) {
+        let selection = keyboardCopyModeCurrentSelectionCell(surface: surface)
+        let selectionLabel: String
+        if let selection {
+            selectionLabel = "sel=(r:\(selection.row) c:\(selection.column))"
+        } else {
+            selectionLabel = "sel=nil"
+        }
+        dlog(
+            "copymode.\(label) visual=\(keyboardCopyModeVisualActive ? 1 : 0) " +
+            "visualLine=\(keyboardCopyModeVisualLineActive ? 1 : 0) " +
+            "cursor=(r:\(keyboardCopyModeViewportRow.map(String.init) ?? "nil") " +
+            "c:\(keyboardCopyModeCursorColumn.map(String.init) ?? "nil")) " +
+            "anchorRow=\(keyboardCopyModeSelectionAnchorRow.map(String.init) ?? "nil") " +
+            "\(selectionLabel)"
+        )
+    }
+#endif
+
+    private func keyboardCopyModeGridMetrics(surface: ghostty_surface_t) -> (rows: Int, cols: Int)? {
+        let size = ghostty_surface_size(surface)
+        let rows = max(Int(size.rows), 1)
+        let cols = max(Int(size.columns), 1)
+        return (rows, cols)
+    }
+
+    private func updateKeyboardCopyModeCursorState(cursorCell: TerminalKeyboardCopyModeCursorCell) {
+        keyboardCopyModeViewportRow = cursorCell.row
+        keyboardCopyModeCursorColumn = cursorCell.column
+    }
+
+    private func selectKeyboardCopyModeCursorCell(
+        surface: ghostty_surface_t,
+        row: Int,
+        column: Int
+    ) -> Bool {
+        guard let metrics = keyboardCopyModeGridMetrics(surface: surface) else { return false }
+
+        let clampedRow = max(0, min(metrics.rows - 1, row))
+        let clampedColumn = max(0, min(metrics.cols - 1, column))
+        _ = ghostty_surface_clear_selection(surface)
+        guard ghostty_surface_select_viewport_cell(
+            surface,
+            UInt16(clampedColumn),
+            UInt16(clampedRow)
+        ) else {
+            return false
+        }
+        guard let cursorCell = keyboardCopyModeCurrentSelectionCell(surface: surface) else {
+            return false
+        }
+
+        updateKeyboardCopyModeCursorState(cursorCell: cursorCell)
+#if DEBUG
+        logKeyboardCopyModeState("selectViewportCell", surface: surface)
+#endif
+        return true
+    }
+
+    private func restoreKeyboardCopyModeCursorSelection(surface: ghostty_surface_t) {
+        guard !keyboardCopyModeVisualActive, !keyboardCopyModeVisualLineActive else { return }
+        let row = keyboardCopyModeViewportRow ?? keyboardCopyModeImeViewportRow(surface: surface)
+        let column = keyboardCopyModeCursorColumn ?? 0
+        if !selectKeyboardCopyModeCursorCell(surface: surface, row: row, column: column) {
+            _ = ghostty_surface_select_cursor_cell(surface)
+            if let cursorCell = keyboardCopyModeCurrentSelectionCell(surface: surface) {
+                updateKeyboardCopyModeCursorState(cursorCell: cursorCell)
+            }
+        }
+    }
+
+    private func moveKeyboardCopyModeCursor(
+        surface: ghostty_surface_t,
+        direction: TerminalKeyboardCopyModeSelectionMove,
+        repeatCount: Int
+    ) {
+        guard let metrics = keyboardCopyModeGridMetrics(surface: surface) else { return }
+
+        var row = keyboardCopyModeViewportRow ?? keyboardCopyModeImeViewportRow(surface: surface)
+        var column = keyboardCopyModeCursorColumn ?? 0
+
+        switch direction {
+        case .left:
+            column -= repeatCount
+        case .right:
+            column += repeatCount
+        case .home, .beginningOfLine:
+            column = 0
+        case .end, .endOfLine:
+            column = metrics.cols - 1
+        case .up:
+            row -= repeatCount
+        case .down:
+            row += repeatCount
+        case .pageUp:
+            row -= max(metrics.rows - 1, 1) * repeatCount
+        case .pageDown:
+            row += max(metrics.rows - 1, 1) * repeatCount
+        }
+
+        _ = selectKeyboardCopyModeCursorCell(surface: surface, row: row, column: column)
+    }
+
+    private func selectKeyboardCopyModeLineRange(
+        surface: ghostty_surface_t,
+        anchorRow: Int,
+        currentRow: Int
+    ) -> Bool {
+        guard let metrics = keyboardCopyModeGridMetrics(surface: surface) else { return false }
+
+        let clampedAnchorRow = max(0, min(metrics.rows - 1, anchorRow))
+        let clampedCurrentRow = max(0, min(metrics.rows - 1, currentRow))
+        let clampedColumn = max(0, min(metrics.cols - 1, keyboardCopyModeCursorColumn ?? 0))
+        _ = ghostty_surface_clear_selection(surface)
+        guard ghostty_surface_select_viewport_line_range(
+            surface,
+            UInt16(clampedColumn),
+            UInt16(clampedAnchorRow),
+            UInt16(clampedCurrentRow)
+        ) else {
+            return false
+        }
+
+        keyboardCopyModeViewportRow = clampedCurrentRow
+        keyboardCopyModeCursorColumn = clampedColumn
+#if DEBUG
+        logKeyboardCopyModeState("selectViewportLineRange", surface: surface)
+#endif
+        return true
+    }
+
+    private func refreshKeyboardCopyModeCursorAfterViewportChange(surface: ghostty_surface_t) {
+        // In visual modes the user owns the selection range; outside visual
+        // modes we keep the 1-cell cursor selection visible after viewport
+        // movement such as search jumps and page scrolls.
+        restoreKeyboardCopyModeCursorSelection(surface: surface)
+    }
+
+    private func adjustKeyboardCopyModeLineSelection(
+        surface: ghostty_surface_t,
+        direction: TerminalKeyboardCopyModeSelectionMove,
+        repeatCount: Int
+    ) {
+        guard let metrics = keyboardCopyModeGridMetrics(surface: surface) else { return }
+        let anchorRow = keyboardCopyModeSelectionAnchorRow ??
+            keyboardCopyModeViewportRow ??
+            keyboardCopyModeImeViewportRow(surface: surface)
+
+        var row = keyboardCopyModeViewportRow ?? keyboardCopyModeImeViewportRow(surface: surface)
+        switch direction {
+        case .up:
+            row -= repeatCount
+        case .down:
+            row += repeatCount
+        case .pageUp:
+            row -= max(metrics.rows - 1, 1) * repeatCount
+        case .pageDown:
+            row += max(metrics.rows - 1, 1) * repeatCount
+        case .home, .beginningOfLine:
+            row = 0
+        case .end, .endOfLine:
+            row = metrics.rows - 1
+        case .left, .right:
+            break
+        }
+
+        _ = selectKeyboardCopyModeLineRange(surface: surface, anchorRow: anchorRow, currentRow: row)
     }
 
     private func copyCurrentViewportLinesToClipboard(
@@ -6017,7 +6247,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         let rows = max(Int(ghostty_surface_size(surface).rows), 1)
         let targetRow = max(0, min(rows - 1, startRow))
         let endRow = min(rows - 1, targetRow + clampedCount - 1)
-        guard let anchor = keyboardCopyModeSelectionAnchor(surface: surface) else {
+        guard let anchor = keyboardCopyModeCurrentSelectionCell(surface: surface) else {
             return false
         }
         _ = ghostty_surface_clear_selection_compat(surface)
@@ -6030,8 +6260,8 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         let cellHeight = imeHeight > 0 ? imeHeight : max(bounds.height / Double(rows), 1)
         let yMax = max(bounds.height - 1, 0)
 
-        let startRawY = anchor.y + (Double(targetRow - anchor.row) * cellHeight)
-        let endRawY = anchor.y + (Double(endRow - anchor.row) * cellHeight)
+        let startRawY = anchor.topLeft.y + (Double(targetRow - anchor.row) * cellHeight)
+        let endRawY = anchor.topLeft.y + (Double(endRow - anchor.row) * cellHeight)
         let startY = max(0, min(startRawY, yMax))
         let endY = max(0, min(endRawY, yMax))
         let xMax = max(bounds.width - 1, 0)
@@ -6062,29 +6292,45 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
 
         // Use the visual-mode flag instead of raw has_selection so that the
         // 1-cell cursor selection doesn't make every motion behave as visual.
-        let hasSelection = keyboardCopyModeVisualActive
+        let hasSelection = keyboardCopyModeVisualActive || keyboardCopyModeVisualLineActive
+        let cursorVisible = keyboardCopyModeViewportRow != nil
         let resolution = terminalKeyboardCopyModeResolve(
             keyCode: event.keyCode,
             charactersIgnoringModifiers: event.charactersIgnoringModifiers,
             modifierFlags: event.modifierFlags,
             hasSelection: hasSelection,
+            cursorVisible: cursorVisible,
             state: &keyboardCopyModeInputState
         )
         guard case let .perform(action, count) = resolution else {
             return true
         }
 
+#if DEBUG
+        dlog("copymode.action action=\(String(describing: action)) count=\(count)")
+#endif
+
         switch action {
         case .exit:
             _ = ghostty_surface_clear_selection_compat(surface)
             setKeyboardCopyModeActive(false)
         case .startSelection:
+            keyboardCopyModeVisualLineActive = false
+            restoreKeyboardCopyModeCursorSelection(surface: surface)
+            keyboardCopyModeSelectionAnchorRow = keyboardCopyModeViewportRow
             keyboardCopyModeVisualActive = true
+        case .startLineSelection:
+            keyboardCopyModeVisualActive = false
+            keyboardCopyModeVisualLineActive = true
+            let anchorRow = keyboardCopyModeViewportRow ?? keyboardCopyModeImeViewportRow(surface: surface)
+            keyboardCopyModeSelectionAnchorRow = anchorRow
+            _ = selectKeyboardCopyModeLineRange(surface: surface, anchorRow: anchorRow, currentRow: anchorRow)
         case .clearSelection:
             keyboardCopyModeVisualActive = false
+            keyboardCopyModeVisualLineActive = false
+            keyboardCopyModeSelectionAnchorRow = nil
             _ = ghostty_surface_clear_selection_compat(surface)
-            // Re-create 1-cell cursor at terminal cursor position.
-            _ = ghostty_surface_select_cursor_cell_compat(surface)
+            restoreKeyboardCopyModeCursorSelection(surface: surface)
         case .copyAndExit:
             _ = performBindingAction("copy_to_clipboard")
             _ = ghostty_surface_clear_selection_compat(surface)
@@ -6100,33 +6346,41 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             setKeyboardCopyModeActive(false)
         case let .scrollLines(delta):
             _ = performBindingAction("scroll_page_lines:\(delta * count)")
-            refreshKeyboardCopyModeViewportRowFromVisibleAnchor(surface: surface)
+            refreshKeyboardCopyModeCursorAfterViewportChange(surface: surface)
         case let .scrollPage(delta):
             performBindingAction(delta > 0 ? "scroll_page_down" : "scroll_page_up", repeatCount: count)
-            refreshKeyboardCopyModeViewportRowFromVisibleAnchor(surface: surface)
+            refreshKeyboardCopyModeCursorAfterViewportChange(surface: surface)
         case let .scrollHalfPage(delta):
             let fraction = delta > 0 ? 0.5 : -0.5
             performBindingAction("scroll_page_fractional:\(fraction)", repeatCount: count)
-            refreshKeyboardCopyModeViewportRowFromVisibleAnchor(surface: surface)
+            refreshKeyboardCopyModeCursorAfterViewportChange(surface: surface)
         case .scrollToTop:
             keyboardCopyModeViewportRow = 0
             _ = performBindingAction("scroll_to_top")
+            refreshKeyboardCopyModeCursorAfterViewportChange(surface: surface)
         case .scrollToBottom:
             keyboardCopyModeViewportRow = max(Int(ghostty_surface_size(surface).rows) - 1, 0)
             _ = performBindingAction("scroll_to_bottom")
+            refreshKeyboardCopyModeCursorAfterViewportChange(surface: surface)
         case let .jumpToPrompt(delta):
             _ = performBindingAction("jump_to_prompt:\(delta * count)")
-            refreshKeyboardCopyModeViewportRowFromVisibleAnchor(surface: surface)
+            refreshKeyboardCopyModeCursorAfterViewportChange(surface: surface)
         case .startSearch:
             _ = performBindingAction("start_search")
         case .searchNext:
             performBindingAction("navigate_search:next", repeatCount: count)
-            refreshKeyboardCopyModeViewportRowFromVisibleAnchor(surface: surface)
+            refreshKeyboardCopyModeCursorAfterViewportChange(surface: surface)
         case .searchPrevious:
             performBindingAction("navigate_search:previous", repeatCount: count)
-            refreshKeyboardCopyModeViewportRowFromVisibleAnchor(surface: surface)
+            refreshKeyboardCopyModeCursorAfterViewportChange(surface: surface)
+        case let .moveCursor(direction):
+            moveKeyboardCopyModeCursor(surface: surface, direction: direction, repeatCount: count)
         case let .adjustSelection(direction):
-            performBindingAction("adjust_selection:\(direction.rawValue)", repeatCount: count)
+            if keyboardCopyModeVisualLineActive {
+                adjustKeyboardCopyModeLineSelection(surface: surface, direction: direction, repeatCount: count)
+            } else {
+                performBindingAction("adjust_selection:\(direction.rawValue)", repeatCount: count)
+            }
         }
         return true
     }
