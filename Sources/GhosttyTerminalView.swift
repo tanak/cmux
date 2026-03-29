@@ -6364,13 +6364,12 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             restoreKeyboardCopyModeCursorSelection(surface: surface)
         case .scrollToTop:
             _ = performBindingAction("scroll_to_top")
-            refreshKeyboardCopyModeCursorStateFromCurrentSelection(surface: surface, fallbackRow: 0)
+            keyboardCopyModeViewportRow = 0
+            restoreKeyboardCopyModeCursorSelection(surface: surface)
         case .scrollToBottom:
             _ = performBindingAction("scroll_to_bottom")
-            refreshKeyboardCopyModeCursorStateFromCurrentSelection(
-                surface: surface,
-                fallbackRow: max(Int(ghostty_surface_size(surface).rows) - 1, 0)
-            )
+            keyboardCopyModeViewportRow = max(Int(ghostty_surface_size(surface).rows) - 1, 0)
+            restoreKeyboardCopyModeCursorSelection(surface: surface)
         case let .jumpToPrompt(delta):
             _ = performBindingAction("jump_to_prompt:\(delta * count)")
             refreshKeyboardCopyModeCursorStateFromCurrentSelection(surface: surface)
