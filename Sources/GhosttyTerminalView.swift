@@ -6106,6 +6106,27 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         }
     }
 
+    private func refreshKeyboardCopyModeCursorStateFromCurrentSelection(
+        surface: ghostty_surface_t,
+        fallbackRow: Int? = nil
+    ) {
+        guard !keyboardCopyModeVisualActive, !keyboardCopyModeVisualLineActive else { return }
+        if let cursorCell = keyboardCopyModeCurrentSelectionCell(surface: surface) {
+            updateKeyboardCopyModeCursorState(cursorCell: cursorCell)
+#if DEBUG
+            logKeyboardCopyModeState("refreshCursorFromSelection", surface: surface)
+#endif
+            return
+        }
+        if let fallbackRow {
+            _ = selectKeyboardCopyModeCursorCell(
+                surface: surface,
+                row: fallbackRow,
+                column: keyboardCopyModeCursorColumn ?? 0
+            )
+        }
+    }
+
     private func moveKeyboardCopyModeCursor(
         surface: ghostty_surface_t,
         direction: TerminalKeyboardCopyModeSelectionMove,
@@ -6115,6 +6136,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
 
         var row = keyboardCopyModeViewportRow ?? keyboardCopyModeImeViewportRow(surface: surface)
         var column = keyboardCopyModeCursorColumn ?? 0
+        let maxRow = metrics.rows - 1
 
         switch direction {
         case .left:
@@ -6126,9 +6148,21 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         case .end, .endOfLine:
             column = metrics.cols - 1
         case .up:
-            row -= repeatCount
+            let stepsWithinViewport = min(repeatCount, row)
+            row -= stepsWithinViewport
+            let remaining = repeatCount - stepsWithinViewport
+            if remaining > 0 {
+                _ = performBindingAction("scroll_page_lines:\(-remaining)")
+                row = 0
+            }
         case .down:
-            row += repeatCount
+            let stepsWithinViewport = min(repeatCount, maxRow - row)
+            row += stepsWithinViewport
+            let remaining = repeatCount - stepsWithinViewport
+            if remaining > 0 {
+                _ = performBindingAction("scroll_page_lines:\(remaining)")
+                row = maxRow
+            }
         case .pageUp:
             row -= max(metrics.rows - 1, 1) * repeatCount
         case .pageDown:
@@ -6315,21 +6349,24 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             restoreKeyboardCopyModeCursorSelection(surface: surface)
         case .scrollToTop:
             _ = performBindingAction("scroll_to_top")
-            restoreKeyboardCopyModeCursorSelection(surface: surface)
+            refreshKeyboardCopyModeCursorStateFromCurrentSelection(surface: surface, fallbackRow: 0)
         case .scrollToBottom:
             _ = performBindingAction("scroll_to_bottom")
-            restoreKeyboardCopyModeCursorSelection(surface: surface)
+            refreshKeyboardCopyModeCursorStateFromCurrentSelection(
+                surface: surface,
+                fallbackRow: max(Int(ghostty_surface_size(surface).rows) - 1, 0)
+            )
         case let .jumpToPrompt(delta):
             _ = performBindingAction("jump_to_prompt:\(delta * count)")
-            restoreKeyboardCopyModeCursorSelection(surface: surface)
+            refreshKeyboardCopyModeCursorStateFromCurrentSelection(surface: surface)
         case .startSearch:
             _ = performBindingAction("start_search")
         case .searchNext:
             performBindingAction("navigate_search:next", repeatCount: count)
-            restoreKeyboardCopyModeCursorSelection(surface: surface)
+            refreshKeyboardCopyModeCursorStateFromCurrentSelection(surface: surface)
         case .searchPrevious:
             performBindingAction("navigate_search:previous", repeatCount: count)
-            restoreKeyboardCopyModeCursorSelection(surface: surface)
+            refreshKeyboardCopyModeCursorStateFromCurrentSelection(surface: surface)
         case let .moveCursor(direction):
             moveKeyboardCopyModeCursor(surface: surface, direction: direction, repeatCount: count)
         case let .adjustSelection(direction):
