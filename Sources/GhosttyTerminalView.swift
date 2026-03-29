@@ -6106,17 +6106,6 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         }
     }
 
-    private func refreshKeyboardCopyModeCursorSelectionFromGhosttyCursor(surface: ghostty_surface_t) {
-        guard !keyboardCopyModeVisualActive, !keyboardCopyModeVisualLineActive else { return }
-        guard ghostty_surface_select_cursor_cell(surface) else { return }
-        if let cursorCell = keyboardCopyModeCurrentSelectionCell(surface: surface) {
-            updateKeyboardCopyModeCursorState(cursorCell: cursorCell)
-        }
-#if DEBUG
-        logKeyboardCopyModeState("refreshCursorFromGhostty", surface: surface)
-#endif
-    }
-
     private func moveKeyboardCopyModeCursor(
         surface: ghostty_surface_t,
         direction: TerminalKeyboardCopyModeSelectionMove,
@@ -6316,31 +6305,31 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             setKeyboardCopyModeActive(false)
         case let .scrollLines(delta):
             _ = performBindingAction("scroll_page_lines:\(delta * count)")
-            refreshKeyboardCopyModeCursorSelectionFromGhosttyCursor(surface: surface)
+            restoreKeyboardCopyModeCursorSelection(surface: surface)
         case let .scrollPage(delta):
             performBindingAction(delta > 0 ? "scroll_page_down" : "scroll_page_up", repeatCount: count)
-            refreshKeyboardCopyModeCursorSelectionFromGhosttyCursor(surface: surface)
+            restoreKeyboardCopyModeCursorSelection(surface: surface)
         case let .scrollHalfPage(delta):
             let fraction = delta > 0 ? 0.5 : -0.5
             performBindingAction("scroll_page_fractional:\(fraction)", repeatCount: count)
-            refreshKeyboardCopyModeCursorSelectionFromGhosttyCursor(surface: surface)
+            restoreKeyboardCopyModeCursorSelection(surface: surface)
         case .scrollToTop:
             _ = performBindingAction("scroll_to_top")
-            refreshKeyboardCopyModeCursorSelectionFromGhosttyCursor(surface: surface)
+            restoreKeyboardCopyModeCursorSelection(surface: surface)
         case .scrollToBottom:
             _ = performBindingAction("scroll_to_bottom")
-            refreshKeyboardCopyModeCursorSelectionFromGhosttyCursor(surface: surface)
+            restoreKeyboardCopyModeCursorSelection(surface: surface)
         case let .jumpToPrompt(delta):
             _ = performBindingAction("jump_to_prompt:\(delta * count)")
-            refreshKeyboardCopyModeCursorSelectionFromGhosttyCursor(surface: surface)
+            restoreKeyboardCopyModeCursorSelection(surface: surface)
         case .startSearch:
             _ = performBindingAction("start_search")
         case .searchNext:
             performBindingAction("navigate_search:next", repeatCount: count)
-            refreshKeyboardCopyModeCursorSelectionFromGhosttyCursor(surface: surface)
+            restoreKeyboardCopyModeCursorSelection(surface: surface)
         case .searchPrevious:
             performBindingAction("navigate_search:previous", repeatCount: count)
-            refreshKeyboardCopyModeCursorSelectionFromGhosttyCursor(surface: surface)
+            restoreKeyboardCopyModeCursorSelection(surface: surface)
         case let .moveCursor(direction):
             moveKeyboardCopyModeCursor(surface: surface, direction: direction, repeatCount: count)
         case let .adjustSelection(direction):
