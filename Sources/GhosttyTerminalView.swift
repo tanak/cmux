@@ -6211,19 +6211,34 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             keyboardCopyModeImeViewportRow(surface: surface)
 
         var row = keyboardCopyModeViewportRow ?? keyboardCopyModeImeViewportRow(surface: surface)
+        let maxRow = metrics.rows - 1
         switch direction {
         case .up:
-            row -= repeatCount
+            let stepsWithinViewport = min(repeatCount, row)
+            row -= stepsWithinViewport
+            let remaining = repeatCount - stepsWithinViewport
+            if remaining > 0 {
+                _ = performBindingAction("scroll_page_lines:\(-remaining)")
+                row = 0
+            }
         case .down:
-            row += repeatCount
+            let stepsWithinViewport = min(repeatCount, maxRow - row)
+            row += stepsWithinViewport
+            let remaining = repeatCount - stepsWithinViewport
+            if remaining > 0 {
+                _ = performBindingAction("scroll_page_lines:\(remaining)")
+                row = maxRow
+            }
         case .pageUp:
-            row -= max(metrics.rows - 1, 1) * repeatCount
+            let pageSize = max(metrics.rows - 1, 1)
+            row -= pageSize * repeatCount
         case .pageDown:
-            row += max(metrics.rows - 1, 1) * repeatCount
+            let pageSize = max(metrics.rows - 1, 1)
+            row += pageSize * repeatCount
         case .home, .beginningOfLine:
             row = 0
         case .end, .endOfLine:
-            row = metrics.rows - 1
+            row = maxRow
         case .left, .right:
             break
         }
