@@ -1186,12 +1186,12 @@ func terminalKeyboardCopyModeAction(
         if hasSelection {
             return .adjustSelection(.home)
         }
-        return cursorVisible ? .moveCursor(.home) : .scrollToTop
+        return .scrollToTop
     case 119: // End
         if hasSelection {
             return .adjustSelection(.end)
         }
-        return cursorVisible ? .moveCursor(.end) : .scrollToBottom
+        return .scrollToBottom
     default:
         break
     }
@@ -6110,7 +6110,6 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         surface: ghostty_surface_t,
         fallbackRow: Int? = nil
     ) {
-        guard !keyboardCopyModeVisualActive, !keyboardCopyModeVisualLineActive else { return }
         if let cursorCell = keyboardCopyModeCurrentSelectionCell(surface: surface) {
             updateKeyboardCopyModeCursorState(cursorCell: cursorCell)
 #if DEBUG
@@ -6125,6 +6124,24 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
                 column: keyboardCopyModeCursorColumn ?? 0
             )
         }
+    }
+
+    private func refreshKeyboardCopyModeCursorStateFromSelectionEndpoint(
+        surface: ghostty_surface_t,
+        fallbackRow: Int? = nil
+    ) {
+        var x: UInt16 = 0
+        var y: UInt16 = 0
+        if ghostty_surface_selection_endpoint_cell(surface, &x, &y) {
+            keyboardCopyModeViewportRow = Int(y)
+            keyboardCopyModeCursorColumn = Int(x)
+#if DEBUG
+            logKeyboardCopyModeState("refreshCursorFromSelectionEndpoint", surface: surface)
+#endif
+            return
+        }
+
+        refreshKeyboardCopyModeCursorStateFromCurrentSelection(surface: surface, fallbackRow: fallbackRow)
     }
 
     private func moveKeyboardCopyModeCursor(
@@ -6426,15 +6443,15 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             restoreKeyboardCopyModeCursorSelection(surface: surface)
         case let .jumpToPrompt(delta):
             _ = performBindingAction("jump_to_prompt:\(delta * count)")
-            refreshKeyboardCopyModeCursorStateFromCurrentSelection(surface: surface)
+            refreshKeyboardCopyModeCursorStateFromSelectionEndpoint(surface: surface)
         case .startSearch:
             _ = performBindingAction("start_search")
         case .searchNext:
             performBindingAction("navigate_search:next", repeatCount: count)
-            refreshKeyboardCopyModeCursorStateFromCurrentSelection(surface: surface)
+            refreshKeyboardCopyModeCursorStateFromSelectionEndpoint(surface: surface)
         case .searchPrevious:
             performBindingAction("navigate_search:previous", repeatCount: count)
-            refreshKeyboardCopyModeCursorStateFromCurrentSelection(surface: surface)
+            refreshKeyboardCopyModeCursorStateFromSelectionEndpoint(surface: surface)
         case let .moveCursor(direction):
             moveKeyboardCopyModeCursor(surface: surface, direction: direction, repeatCount: count)
         case let .adjustSelection(direction):

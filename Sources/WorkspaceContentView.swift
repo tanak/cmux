@@ -613,8 +613,8 @@ struct WorkspaceContentView: View {
             resolvedBackground = backgroundOverride
             defaultBackgroundHex = "skipped"
         } else {
-            resolvedBackground = next.backgroundColor
-            defaultBackgroundHex = defaultBackground().hexString()
+            resolvedBackground = defaultBackground()
+            defaultBackgroundHex = resolvedBackground.hexString()
         }
 
         next.backgroundColor = resolvedBackground

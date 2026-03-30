@@ -971,6 +971,26 @@ final class TerminalKeyboardCopyModeActionTests: XCTestCase {
                 hasSelection: false
             )
         )
+        XCTAssertEqual(
+            terminalKeyboardCopyModeAction(
+                keyCode: 115,
+                charactersIgnoringModifiers: "",
+                modifierFlags: [],
+                hasSelection: false,
+                cursorVisible: true
+            ),
+            .scrollToTop
+        )
+        XCTAssertEqual(
+            terminalKeyboardCopyModeAction(
+                keyCode: 119,
+                charactersIgnoringModifiers: "",
+                modifierFlags: [],
+                hasSelection: false,
+                cursorVisible: true
+            ),
+            .scrollToBottom
+        )
         XCTAssertNil(
             terminalKeyboardCopyModeAction(
                 keyCode: 30,
