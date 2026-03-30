@@ -1154,7 +1154,7 @@ func terminalKeyboardCopyModeAction(
     charactersIgnoringModifiers: String?,
     modifierFlags: NSEvent.ModifierFlags,
     hasSelection: Bool,
-    cursorVisible: Bool
+    cursorVisible: Bool = false
 ) -> TerminalKeyboardCopyModeAction? {
     let normalized = terminalKeyboardCopyModeNormalizedModifiers(modifierFlags)
     let chars = terminalKeyboardCopyModeChars(charactersIgnoringModifiers)
@@ -1284,7 +1284,7 @@ func terminalKeyboardCopyModeResolve(
     charactersIgnoringModifiers: String?,
     modifierFlags: NSEvent.ModifierFlags,
     hasSelection: Bool,
-    cursorVisible: Bool,
+    cursorVisible: Bool = false,
     state: inout TerminalKeyboardCopyModeInputState
 ) -> TerminalKeyboardCopyModeResolution {
     let normalized = terminalKeyboardCopyModeNormalizedModifiers(modifierFlags)
@@ -6246,6 +6246,41 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         _ = selectKeyboardCopyModeLineRange(surface: surface, anchorRow: anchorRow, currentRow: row)
     }
 
+    private func updateKeyboardCopyModeCursorStateAfterAdjustingSelection(
+        surface: ghostty_surface_t,
+        direction: TerminalKeyboardCopyModeSelectionMove,
+        repeatCount: Int
+    ) {
+        guard let metrics = keyboardCopyModeGridMetrics(surface: surface) else { return }
+
+        var row = keyboardCopyModeViewportRow ?? keyboardCopyModeImeViewportRow(surface: surface)
+        var column = keyboardCopyModeCursorColumn ?? 0
+        let maxRow = metrics.rows - 1
+        let maxColumn = metrics.cols - 1
+
+        switch direction {
+        case .left:
+            column = max(0, column - repeatCount)
+        case .right:
+            column = min(maxColumn, column + repeatCount)
+        case .up:
+            row = max(0, row - repeatCount)
+        case .down:
+            row = min(maxRow, row + repeatCount)
+        case .pageUp, .home:
+            row = 0
+        case .pageDown, .end:
+            row = maxRow
+        case .beginningOfLine:
+            column = 0
+        case .endOfLine:
+            column = maxColumn
+        }
+
+        keyboardCopyModeViewportRow = row
+        keyboardCopyModeCursorColumn = column
+    }
+
     private func copyCurrentViewportLinesToClipboard(
         surface: ghostty_surface_t,
         startRow: Int,
@@ -6388,6 +6423,11 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
                 adjustKeyboardCopyModeLineSelection(surface: surface, direction: direction, repeatCount: count)
             } else {
                 performBindingAction("adjust_selection:\(direction.rawValue)", repeatCount: count)
+                updateKeyboardCopyModeCursorStateAfterAdjustingSelection(
+                    surface: surface,
+                    direction: direction,
+                    repeatCount: count
+                )
             }
         }
         return true
