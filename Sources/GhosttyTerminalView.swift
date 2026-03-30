@@ -6200,16 +6200,35 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         return true
     }
 
+    private func extendKeyboardCopyModeLineSelection(
+        surface: ghostty_surface_t,
+        currentRow: Int
+    ) -> Bool {
+        guard let metrics = keyboardCopyModeGridMetrics(surface: surface) else { return false }
+
+        let clampedCurrentRow = max(0, min(metrics.rows - 1, currentRow))
+        let clampedColumn = max(0, min(metrics.cols - 1, keyboardCopyModeCursorColumn ?? 0))
+        guard ghostty_surface_extend_viewport_line_selection(
+            surface,
+            UInt16(clampedCurrentRow)
+        ) else {
+            return false
+        }
+
+        keyboardCopyModeViewportRow = clampedCurrentRow
+        keyboardCopyModeCursorColumn = clampedColumn
+#if DEBUG
+        logKeyboardCopyModeState("extendViewportLineSelection", surface: surface)
+#endif
+        return true
+    }
+
     private func adjustKeyboardCopyModeLineSelection(
         surface: ghostty_surface_t,
         direction: TerminalKeyboardCopyModeSelectionMove,
         repeatCount: Int
     ) {
         guard let metrics = keyboardCopyModeGridMetrics(surface: surface) else { return }
-        let anchorRow = keyboardCopyModeSelectionAnchorRow ??
-            keyboardCopyModeViewportRow ??
-            keyboardCopyModeImeViewportRow(surface: surface)
-
         var row = keyboardCopyModeViewportRow ?? keyboardCopyModeImeViewportRow(surface: surface)
         let maxRow = metrics.rows - 1
         switch direction {
@@ -6230,11 +6249,11 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
                 row = maxRow
             }
         case .pageUp:
-            let pageSize = max(metrics.rows - 1, 1)
-            row -= pageSize * repeatCount
+            performBindingAction("scroll_page_up", repeatCount: repeatCount)
+            row = 0
         case .pageDown:
-            let pageSize = max(metrics.rows - 1, 1)
-            row += pageSize * repeatCount
+            performBindingAction("scroll_page_down", repeatCount: repeatCount)
+            row = maxRow
         case .home, .beginningOfLine:
             row = 0
         case .end, .endOfLine:
@@ -6243,7 +6262,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             break
         }
 
-        _ = selectKeyboardCopyModeLineRange(surface: surface, anchorRow: anchorRow, currentRow: row)
+        _ = extendKeyboardCopyModeLineSelection(surface: surface, currentRow: row)
     }
 
     private func updateKeyboardCopyModeCursorStateAfterAdjustingSelection(
