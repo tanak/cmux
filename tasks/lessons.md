@@ -1,3 +1,48 @@
 # Lessons
 
-- まだ記録なし。
+- ユーザーから「常に日本語で」と指示されたら、その後の応答・レビュー要約・進捗報告をすべて日本語に統一する。
+- ユーザーからレビューコメントの言語も指定されたら、レビュー本文・指摘タイトル・修正報告まで含めて同じ言語に統一する。
+- public helper の引数を増やすときは、既存テストと呼び出し側を同時に確認する。互換を保てるならデフォルト値で既存シグネチャを壊さない。
+- vim copy mode の挙動修正では、推測で「見た目上こう動くはず」と判断せず、実際にキー解決から最終的な selection 更新経路まで追って確認する。特に normal mode と visual mode で意味が変わるキーは、解決関数と実行関数の両方を見ないと誤診しやすい。
+- visual-line の回帰修正は個別キーを都度つぎはぎしない。`j/k/h/l`、`0/$`、`gg/G`、search/prompt jump、clearSelection 復元までを 1 つの state machine としてまとめて棚卸しし、`row` と `column` の source of truth を先に固定する。
+- copy mode の scroll 系操作では、logical cursor の追跡と visible selection の再配置を分けて考える。毎回 selection を張り直すと、スクロール自体の挙動を壊しやすいので、selection の materialize は本当に必要な操作の直前だけにする。
+- Vim 互換を優先するなら、normal mode の主要移動キーは一貫して cursor move に寄せる。`j/k` を scroll のまま残すと、vertical cursor placement ができず、`v` の開始位置を任意に決められない。
+- `Shift+V` は `Y/yy` の行コピーとは別概念で、期待されているのは linewise visual selection。operator と visual mode を混同せず、selection mode と yank action は分離して実装する。
+- charwise visual から linewise visual へ切り替えるときは、現在 row に selection を潰さない。tracked anchor と current endpoint を保持したまま linewise 化し、既存 selection 範囲を丸ごと行単位へ広げる。
+- terminal の light/dark 判定を macOS の `effectiveAppearance` だけで決めると、TUI アプリが実背景色とズレた配色を選ぶことがある。`vim` のようなアプリ向けの color scheme は terminal の実背景色ベースで決める。
+- 透明ウィンドウの「ほぼ透明な下地色」は見た目に影響する。alpha を 0.001 に落としていても白固定だと TUI の背景未描画フレームで白が見えるので、透明化するときも terminal 背景色の色味を維持する。
+- theme 解決では「loaded config の背景」と「runtime override の背景」を混同しない。override がないのに `defaultBackgroundColor` を loaded theme の上にかぶせると、TUI の既定色が実テーマとずれて原因切り分けを難しくする。
+- 埋め込みエンジンと Swift 側の theme 解決は別経路になりうる。TUI の見た目問題では Swift 側だけ直しても不十分なので、必要なら engine 側の runtime config に解決済み theme 色を同期させる。
+- `GhosttyConfig.load()` の結果を、そのまま engine config へ再注入して source of truth にしない。recursive `config-file` を含む実際の Ghostty load order とずれると、include 先の色設定を起動時に上書きしてしまう。
+- workspace chrome の背景同期では `action.color_change.*` だけでなく `action.config_change.*` の runtime 通知も override として扱う。Ghostty engine がすでに更新した app 背景を、ファイルテーマ色へ巻き戻さない。
+- workspace chrome の背景色は、override がない場合でも file config ではなく `GhosttyApp.shared.defaultBackgroundColor` を source of truth にする。runtime fallback や reload 後の差分で terminal と chrome がずれるのを防ぐ。
+- visual mode 中の search / prompt jump 後は、selection active だからと cursor state 更新を止めない。visual mode 解除後の caret は current selection endpoint に戻る必要があるので、Ghostty の selection endpoint から row/col を同期する。
+- 物理 `Home` / `End` は Vim 風 cursor move と混同しない。copy mode で cursor を常時表示していても、既存の non-Vim top/bottom scrollback jump を維持する。
+- copy mode の cursor 追跡では `h/j/k/l` だけでなく viewport jump 系操作も確認する。`Ctrl-U/D/B/F/Y/E`、`gg/G`、`{`、`}`、`n/N` の後に `v` や `yy` が古い row を使わないことまで見ないと回帰を見落とす。
+- copy mode の viewport jump 後同期で `ghostty_surface_select_cursor_cell()` を使わない。これは live terminal cursor に戻してしまうので、scrollback 上でユーザーが動かした viewport cursor は `restoreKeyboardCopyModeCursorSelection()` で維持する。
+- copy mode の jump 系操作を一括で扱わない。`Ctrl-u/d/b/f` は viewport 上の cursor 位置を維持し、`gg/G`・prompt jump・search は Ghostty が移した selection 位置へ同期する必要がある。
+- ただし `restoreKeyboardCopyModeCursorSelection()` を search / prompt jump にも流用しない。`{`、`}`、`n`、`N` は Ghostty 側が selection を新しい match/prompt へ動かすので、その後は current selection を読んで state だけ同期する。
+- prompt jump のジャンプ先 row を `0` と決め打ちしない。Ghostty の `delta_prompt` は active area に入ると prompt を viewport 途中へ表示しうるので、jump 専用 API か prompt pin の viewport 座標を使って実 row を取る。
+- prompt jump 用 API が row/column の両方を返すなら、片方だけ使って満足しない。normal / visual-char は `promptX` まで使って実際の prompt cell に再アンカーし、linewise だけ意図的に column を保持する。
+- reviewer に何度も刺さる state machine 分岐は、`handleKeyboardCopyModeIfNeeded` の中に埋めたままにしない。pure helper に切り出して row/column の期待値を unit test で直接固定する。
+- charwise visual から linewise visual へ切り替える処理を Swift 側の row 範囲再生成で済ませない。上方向 selection では active end が反転しうるので、Ghostty が保持している tracked selection を linewise 変換する API に委譲する。
+- visual selection の collapse 復元で「最後に押した方向ならこう残るはず」と推測しない。`h/l` の行跨ぎ wrap を共有 helper で再計算し、その helper 自体を unit test で境界まで固定する。
+- `j/k` と上下矢印を Vim 風 cursor move に変えるなら、viewport 端で止めない。端に到達した後は `scroll_page_lines` を追加で打って、cursor を端に保ったまま scrollback をたどれることまで実装する。
+- `h/l` に scrollback 越え wrap を足すときは、viewport が実際にこれ以上動けるかを先に判定する。最上端 / 最下端で no-op scroll のあとに列だけ反対端へ飛ばすと、境界でだけ不正な wrap 回帰になる。
+- `h/l` の wrap 判定を pure helper だけで終わらせない。viewport 端から history 側へ進むケースでは、cursor の row/column 投影と同じステップで `scroll_page_lines` も発行しないと、見た目だけ同じ行に留まる回帰になる。
+- copy mode の移動ロジックは「最終 row/column」と「必要な viewport scroll」を別々に実装しない。1 つの move plan helper で両方を返す形にしないと、`h/l` と `j/k`、collapse 復元がすぐ分岐ずれする。
+- Ghostty が tracked selection の anchor を持てる経路では、Swift 側で viewport 相対 anchor を別 state として持たない。二重管理すると `v -> V` や page/jump 後の mode 変換で必ずズレる。
+- Ghostty に selection を適用した直後の row/column も Swift 側で手計算しない。endpoint / current selection を再読する共通 helper を通し、Swift 側は保持より同期を優先する。
+- `handleKeyboardCopyModeIfNeeded` の巨大 switch に mode 遷移と実行詳細を詰め込まない。selection 系、jump/search 系、move 系を helper に分けておくと、review でどの state machine が壊れたかを切り分けやすい。
+- selection mode の bool flag 遷移も runtime 実装の中にベタ書きしない。`v` / `V` / clear のような mode change は pure helper に切り出し、まず flag の期待値を unit test で固定する。
+- selection executor で「いま visual か」「clear が先か」「linewise を current cursor から始めるか」のような条件をその場で判定し続けない。runtime 呼び出し前に `SelectionActionPlan` へ落としておくと、review で条件漏れを見つけやすい。
+- linewise visual mode も normal mode と同じく viewport 端で止めない。`Shift+V` 後の `j/k` や page 系でも anchor を保ったまま `scroll_page_lines` / page scroll を使って scrollback 上の選択を継続できるようにする。
+- linewise visual mode の anchor を viewport row だけで持たない。ページ境界をまたぐ selection は viewport 相対座標では壊れるので、Ghostty 側の tracked selection pin を anchor として保持し、endpoint だけ更新する。
+- visual mode を `v` で抜けるときは、selection 開始前の state に戻さない。非 linewise の `adjustSelection` でも current endpoint に合わせて論理 row/column を更新し、解除後の caret が selection endpoint に残るようにする。
+- linewise visual selection の anchor を viewport row だけで保持しない。ページ境界をまたぐ選択は画面座標ではなく tracked selection pin を基準に延長しないと、同じ履歴行を指し続けられない。
+- 親 repo が新しい Ghostty C API を呼ぶ変更では、submodule 作業ツリーの未コミット実装に依存した状態で止めない。ghostty 側を先にコミットしてから親 repo の submodule pointer を更新し、clean checkout でも同じシンボルが解決される状態にする。
+- VM 上の Ghostty surface 初期化失敗は、UI/controller 層の `surface nil` だけ見ても誤診しやすい。`ghostty_surface_new` の実エラーを取ると `error.OutOfMemory` のような環境要因が直接分かるので、テスト VM が重い時は先に OOM を疑う。
+- `error.OutOfMemory` を見た時点で「VM の総 RAM が足りない」と断定しない。まず `hw.memsize`, `vm_stat`, `memory_pressure`, `swapusage` を見て、総メモリ不足なのか、特定 subsystem / process 内の allocation failure なのかを切り分ける。
+- `origin/main` と公式 prebuilt artifact でも同じ failure が出るなら、branch 差分やローカル build 汚染を疑い続けない。比較条件をそろえて mainline 既存問題かどうかを先に確定させる。
+- browser panel の test failure では「WKWebView が hidden か」と「bonsplit の selected tab / focused pane が browser に収束しているか」を分けて確認する。`webView.window != nil` だけでは足りず、`layout_debug` と `list_panes` を併用しないと、visible なのに pane focus が terminal のままという状態を見落とす。
+- `simulate_shortcut` のような test-only synthetic event 経路は、本物のキーボード入力と同じ前提で動くと決めつけない。`keyWindow/mainWindow` が nil の VM/SSH 条件では `NSApp.sendEvent` だけでは menu-backed shortcut が落ちるので、失敗したら target window 直送や focused responder に対する限定 fast path を検討する。

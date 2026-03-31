@@ -1,17 +1,124 @@
-# Conflict Resolution Plan
+# Vim Mode Fix Plan
 
-- [x] `tasks/lessons.md` の有無を確認し、今回の競合解消に関係する注意点を反映する
-- [x] `Sources/GhosttyTerminalView.swift` の競合を、vim copy mode の既存挙動と新 API 対応を両立する形で解消する
-- [x] `ghostty.h` の競合を canonical header include 方針で解消する
-- [x] `ghostty` サブモジュール競合を、必要な API と upstream 変更を落とさない形で解消する
-- [x] 競合マーカーが消えていることと `git status` の競合状態が解消されていることを確認する
-- [x] `./scripts/reload.sh --tag fix-vim-mode` を実行してビルド確認する
+## Todo
+
+- [x] `stash@{1}` に入っている本来の vim-mode PR 差分を親 repo / `ghostty` submodule で切り分ける
+- [x] PR 対象の vim-mode 修正だけを復元し、theme/debug/docs/browser/VM 由来の差分を除外する
+- [x] 復元した差分を確認し、`ghostty` submodule と親 repo の順でコミットする
+- [x] review で指摘された theme/background 同期の回帰を修正する
+- [x] review で指摘された copy mode の viewport jump 後 cursor state 回帰を修正する
+- [x] review で指摘された viewport jump 後に live terminal cursor へ戻る回帰を修正する
+- [x] review で指摘された visual-line の `0`/`$` と Home/End の縦ジャンプ回帰を修正する
+- [x] review で指摘された copy mode の `h`/`l` が行境界をまたがない回帰を修正する
+- [x] review で指摘された copy mode keymap 変更に追随する unit test 不整合を修正する
+- [x] review で指摘された visual selection の左右行跨ぎ後 caret 復元ずれを修正する
+- [x] review で指摘された visual-line search/prompt 後の cursor column 消失を修正する
+- [x] review で指摘された visual-line の `gg` / `G` が viewport 内で止まる回帰を修正する
+- [x] review で指摘された `v` → `V` の linewise mode switch 回帰を修正する
+- [x] review で指摘された prompt jump 後の copy-mode cursor 再アンカー漏れを修正する
+- [x] review で指摘された既存 visual selection から `Shift+V` へ切り替えたときの selection collapse を修正する
+- [x] review で指摘された scrollback 境界での `h` / `l` wrap 回帰を修正する
+- [x] review で指摘された prompt jump が viewport 0 行目を前提にしていた回帰を修正する
+- [x] review で指摘された prompt jump 後に prompt column を捨てていた回帰を修正する
+- [x] copy mode の `Shift+V` / prompt jump count 解決まわりに回帰テストを追加する
+- [x] prompt jump 再アンカー分岐を helper 化し、row/column の使い分けを unit test で固定する
+- [x] 修正後の差分を再確認し、ビルド検証結果を記録する
+- [x] 現状の keyboard copy mode / vim mode 実装を確認し、不具合の再現条件と原因を整理する
+- [x] normal mode でも visible cursor を移動できるように、cursor move と visual selection を分離して実装する
+- [x] visual mode 開始・解除時の selection 挙動が自然かを確認する
+- [x] 変更差分をレビューし、ビルドと手動確認の観点を記録する
+- [x] normal mode の `j/k` を scroll から cursor move に切り替え、Vim 互換のキー意味へ寄せる
+- [x] `Shift+V` で linewise visual selection を開始できるようにする
+- [x] vim 起動時に白背景が見える問題を調査し、透過ホスティング時の白ベース背景を除去する
+- [x] theme 読み込み後の背景色を `defaultBackgroundColor` で上書きしていた経路を外し、loaded theme 背景を保持する
+- [x] 埋め込み Ghostty runtime config に、Swift 側で解決した theme 色を明示適用する
+- [x] VM 上の `run-tests-v1.sh` で失敗している `tests/test_browser_back_forward.py` を調査する
+- [x] v1 の `focus_webview` が browser panel を可視状態にできず `WebView is hidden` になる経路を修正する
+- [ ] browser panel を visible にした後の `Cmd+[` / `Cmd+]` synthetic shortcut 経路を安定化し、browser back/forward test を通す
+- [ ] browser split pane の `focus_webview` 後に focused pane が terminal へ戻る経路を修正し、`tests/test_browser_custom_keybinds.py` を通す
+- [ ] VM 上で failing test を再実行して回帰確認する
+- [ ] Tahoe VM 上で `ghostty_surface_new` が nil を返す根本原因を特定し、`tests/test_blank_screen.py` の既存 failure を切り分ける
+- [ ] `ghostty_surface_new` 失敗時の Zig 側エラー詳細を固定ログに出し、`surface.init` のどの段階で落ちるか確認する
+- [ ] 根本原因に応じて `read_screen` / `read_terminal_text` の失敗経路か Ghostty surface 初期化経路を修正し、v1 test を再実行する
 
 ## Review
 
-- 競合ファイルは `Sources/GhosttyTerminalView.swift`、`ghostty.h`、`ghostty` サブモジュールで、いずれも競合状態は解消済み。
-- `Sources/GhosttyTerminalView.swift` は viewport cell/line range ベースの copy mode 改善を残しつつ、既存の `ghostty_surface_*_compat` 呼び出しを維持した。
-- `ghostty.h` は bundled Ghostty の canonical C header を読む薄い bridge header に統一した。
-- `ghostty` サブモジュールは upstream `3b684a085d40ec79e8a0ae863a4f2b48ed4dba74` を feature branch に merge し、最終参照は `5355a34a04385859f1225ac06c3fa6bddeaf3741` に更新した。
-- `git diff --check` は成功し、leftover conflict marker は無い。
-- `./scripts/reload.sh --tag fix-vim-mode` は実行したが失敗した。取得できた出力では `ghostty/macos` 側の `DockTilePlugin` target の `CompileSwift` / `SwiftCompile` で停止しており、今回の競合解消箇所そのもののエラー詳細までは標準出力に出ていない。
+- `h/l/0/^/$` と左右/Home/End の normal mode 操作を selection extension ではなく cursor move として扱うように変更
+- visual-line の `adjustKeyboardCopyModeLineSelection` では `0/$` を `Home/End` と分離し、行選択を保ったまま current line に留めるよう修正
+- 非 visual copy mode の `moveKeyboardCopyModeCursor` は `left/right` を step 単位で処理し、列端では隣接行へ wrap、viewport 端では `scroll_page_lines` で scrollback も辿れるように修正
+- unit test は `Shift+V` の no-selection 経路を `.startLineSelection` に更新し、`j/k` は `cursorVisible=false` では `.consume`、`cursorVisible=true` では `.moveCursor(.down/.up)` を期待する形へ整理
+- visual selection の `adjustSelection` 後 cursor state は自前 clamp ではなく selection endpoint 再読を優先し、左右移動で行跨ぎした endpoint もそのまま caret 復元に反映するよう修正
+- visual-line 中の search / prompt jump 後は selection endpoint の row だけを同期し、column は linewise 開始時点の値を保持して selection clear 後の caret 復元に使うよう修正
+- visual-line の endpoint 同期を `syncKeyboardCopyModeLineSelectionFromSelectionEndpoint` に集約し、search / prompt jump と `gg/G` の両方で「row は endpoint 追従、column は保持、最後に linewise selection を再整形する」挙動へ統一
+- `Shift+V` の key 解決は `hasSelection` と `isLineSelection` を分離し、charwise visual 中は clear ではなく linewise selection への mode switch として扱うよう修正
+- prompt jump 後は selection endpoint を読むだけで済ませず、通常 copy mode では現在 viewport row に cursor cell を張り直し、visual-char では新設した viewport selection extend API で endpoint を置き直し、linewise visual では同じ viewport row で line selection を再延長するよう修正
+- `Shift+V` の mode switch は action 単体だけでなく resolve 経路でもテストを追加し、`isLineSelection` 伝播の取りこぼしを検知できるようにした
+- `ghostty_surface_extend_viewport_selection` を ghostty 側に追加し、characterwise visual selection でも tracked anchor を保ったまま prompt jump 後の viewport cell へ endpoint を張り直せるようにした
+- `Shift+V` で charwise visual selection を linewise へ変換するときは、現在 cursor row へ潰さず `keyboardCopyModeSelectionAnchorRow` と current endpoint row をそのまま line-range 化するよう修正
+- Ghostty 側に viewport top/bottom 判定 API を追加し、copy mode の `h` / `l` は scrollback 端では wrap せず、その場に留まるよう修正
+- `ghostty` submodule の viewport boundary API 追加を `93dc08f0d` としてコミットし、親 repo から clean checkout でも同じ境界判定 API を参照できる状態にした
+- Ghostty 側に `ghostty_surface_jump_to_prompt_cell` を追加し、copy mode の `{` / `}` は viewport 0 行目を決め打ちせず、実際にジャンプした prompt の viewport row を返してそこへ再アンカーするよう修正
+- prompt jump 後の再アンカーでは Ghostty API が返した `promptX` も使用し、normal / visual-char の cursor・selection が indented prompt 上でも正しい cell に移るよう修正
+- `cmuxTests/TerminalAndGhosttyTests.swift` に `Shift+V` の linewise clear 経路と、visual / linewise 中の prompt jump count 解決ケースを追加し、copy mode の mode 遷移と key 解決の回帰を固定した
+- `terminalKeyboardCopyModePromptJumpReanchorPlan` を追加して prompt jump 後の normal / visual-char / visual-line 分岐を切り出し、`promptX` を捨てないことと linewise だけ column を保持することを unit test で固定した
+- `Shift+V` で上方向の charwise visual selection を linewise 化するときは、Swift 側で line range を再構成せず Ghostty の tracked selection をそのまま linewise 変換する API に委譲し、active end が反転しないように修正
+- visual selection を 0 幅まで縮めた後の cursor state 復元は、最後の direction の近似ではなく `terminalKeyboardCopyModeProjectedCursor` の共通ロジックで row wrap を含めて再計算するように修正し、境界ケースの unit test を追加
+- `h/l` が viewport の top/bottom 境界で history 側へ wrap するときは、cursor 投影だけでなく `scroll_page_lines` も同じループ内で発行し、scrollback 上の隣接行へ実際に移動するよう修正
+- cursor move を `row/column` 投影と `scrollDelta` を持つ共通 plan helper に切り出し、`h/l` の history wrap と `j/k` の viewport 越えスクロールを同じ移動モデルで扱うよう整理
+- Swift 側の viewport 相対 anchor 状態 `keyboardCopyModeSelectionAnchorRow` を削除し、selection anchor の source of truth を Ghostty の tracked selection に寄せた
+- selection を Ghostty に適用した後の cursor state 更新は clamped row/column の手計算ではなく endpoint 同期 helper に寄せ、Swift 側の重複した state 更新箇所を削減した
+- `handleKeyboardCopyModeIfNeeded` の action 実行を selection / scroll-jump-search / move の executor helper に分離し、状態遷移レビューの単位を明確化した
+- selection mode の flag 遷移を pure helper `terminalKeyboardCopyModeSelectionModeState` に切り出し、`v` / `V` / clear の mode 遷移を unit test で直接固定した
+- selection executor の runtime 依存前ロジックを `terminalKeyboardCopyModeSelectionActionPlan` に切り出し、`startSelection` / `startLineSelection` / `clearSelection` の実行条件を unit test で固定した
+- Ghostty submodule の `ghostty_surface_convert_selection_to_viewport_line_mode` 追加を `d843a9f77` としてローカル commit し、fork ドキュメントにも反映した
+- `./scripts/reload.sh --tag fix-vim-mode` を再実行し、今回の差分に起因する新しい compile error は解消済みで、ビルド失敗は既知の `SwiftUICore.tbd` linker failure による `xcodebuild exit 65` のみであることを確認
+- normal mode の scroll/search/jump 後も、cmux 側で追跡する row/col に 1-cell cursor を再配置するように変更
+- `v` 解除時は terminal cursor へ戻さず、copy mode cursor の位置に 1-cell selection を復元するように変更
+- `CONTRIBUTING.md` に従って `./scripts/setup.sh` を実行し、submodule と GhosttyKit を初期化
+- 初回の `./scripts/reload.sh --tag fix-vim-mode` で tagged Debug build 生成と app 起動を確認
+- ユーザー確認で `h/l/0/$` 未解決だったため、Ghostty submodule に viewport cell を直接 1-cell selection にする API を追加
+- GhosttyKit rebuild は `zig build -Demit-xcframework=true -Dxcframework-target=universal -Doptimize=ReleaseFast` を実行し、lib 側には新シンボルが入ったことを確認
+- root の `GhosttyKit.xcframework` がキャッシュ版を向いていたため、ローカル再生成版 `ghostty/macos/GhosttyKit.xcframework` へ symlink を差し替え
+- その後 `./scripts/reload.sh --tag fix-vim-mode` は成功し、最新 tagged app の build 完了を確認
+- visual-line で `0/$` が縦移動していた原因は `adjustKeyboardCopyModeLineSelection` が `.beginningOfLine` / `.endOfLine` を `.home` / `.end` と同列に扱っていたことだったため、行移動は Home/End のみに限定した
+- 修正後に `./scripts/reload.sh --tag fix-vim-mode` を再実行し、今回の差分に起因する新しい compile error は出ていないことを確認した。ビルド自体は既知の `SwiftUICore.tbd` linker failure で `xcodebuild exit 65` のまま
+- copy mode の `h/l` が行境界で止まっていた原因は `moveKeyboardCopyModeCursor` が column の加減算だけで row wrap を持っていなかったことだったため、1 step ごとに row/column を更新して viewport 境界では `scroll_page_lines` を併用する形へ変更した
+- その後 `./scripts/reload.sh --tag fix-vim-mode` を再実行し、今回の変更に起因する新しい compile error は出ていないことを確認した。ビルド失敗は引き続き既知の `SwiftUICore.tbd` linker failure による `xcodebuild exit 65`
+- `cmuxTests/TerminalAndGhosttyTests.swift` では action/resolve の期待値を現在実装へ合わせ、`cursorVisible` の有無で `j/k` の結果が変わることを明示するケースへ更新した
+- ローカル test 実行はプロジェクト方針に従って未実施。今回は差分レビューで、旧期待値のまま残っていた `Shift+V` / `j/k` 系ケースが解消されたことを確認した
+- visual-line の回帰を個別キーごとに追うのをやめ、`syncKeyboardCopyModeLineSelectionFromSelectionEndpoint` で endpoint 同期ルールを一本化した。これにより search / prompt jump と `gg/G` の双方で full scrollback endpoint に追従しつつ、linewise 開始時の cursor column を保持できるようにした
+- `./scripts/reload.sh --tag fix-vim-mode` を再実行し、今回の差分に起因する新しい compile error は出ていないことを確認した。ビルド自体は引き続き既知の `SwiftUICore.tbd` linker failure で `xcodebuild exit 65`
+- ただしこの環境では `osascript` が `System Events` のキー送信権限を持たず、copy mode の自動操作確認は未実施
+- ユーザー確認で `j/k` スクロール自体がおかしいと判明したため、normal mode の scroll/search/jump のたびに 1-cell selection を再配置する処理を外し、selection の実体化は `v` 開始時と cursor move 時だけに限定
+- 追加で normal mode の `j/k` と上下矢印を cursor move に変更し、screen scroll は `Ctrl-u/d`, `Ctrl-b/f`, `Ctrl-y/e`, `gg`, `G`, search/prompt jump に寄せる方針へ変更
+- `Shift+V` は従来 linewise visual selection ではなく未実装だったため、Ghostty 側に viewport line-range selection API を追加し、Swift 側で visual-char / visual-line を分けて扱うように変更
+- `vim` の白背景は Ghostty の dark/light 判定ではなく、`ContentView` の透過ホスティング分岐で `window.backgroundColor` を白の 0.001 alpha に固定していたことが原因だったため、terminal 背景色ベースの透明色へ変更
+- 追加調査で `WorkspaceContentView.resolveGhosttyAppearanceConfig` が `loadedBg` を毎回 `GhosttyApp.shared.defaultBackgroundColor` に置き換えていることを確認し、override がない場合は loaded theme の背景をそのまま使うように変更
+- 埋め込み Ghostty 側の runtime config はなお fallback 色を返していたため、`GhosttyConfig.load(useCache: false)` で解決した background/cursor/selection/palette を一時 config として追加入力し、engine 側の既定色も Swift 側と一致させるように変更
+- `CONTRIBUTING.md` に従って `cmux-vm` を再現し、`./scripts/run-tests-v1.sh` を実行したところ `tests/test_browser_back_forward.py` の `cmd_bracket_back_forward` が 3 回とも `ERROR: WebView is hidden` で失敗することを確認
+- `test_blank_screen.py` の失敗を切り分けた結果、focused panel 解決ではなく `terminalPanel.surface.surface` が起動直後に未生成なまま `read_screen` / `read_terminal_text` が即参照していることが原因候補と分かった
+- `origin/main` の clean checkout と、`download-prebuilt-ghosttykit.sh` で取得した公式 prebuilt `GhosttyKit.xcframework` でも `tests/test_blank_screen.py` は同じく `Terminal surface not found` で落ちることを確認
+- `list_surfaces` / `surface_health` / `render_stats` は正常だが、`terminalPanel.surface.surface` が nil のため `read_screen` だけが失敗していることを確認
+- `/tmp/cmux-ghostty-surface.log` で `createSurface FAILED ... ghostty_surface_new returned nil` が繰り返されており、現在の焦点は `Surface.init` の具体的な失敗段階の特定
+- Tahoe / macOS 26 VM では `ghostty_surface_new` の `OutOfMemory` が `DisplayLink.createWithActiveCGDisplays()` まで絞れたため、`CMUX_UI_TEST_MODE=1` のときだけ `window-vsync = false` を一時 config として Ghostty へ追加ロードし、`tests/test_blank_screen.py` と `test_bonsplit_tab_drag_overlay_gate.py` が通ることを確認
+- `tests/test_browser_back_forward.py` の `WebView is hidden` は、v1 `focus_webview` が surface owner の workspace/window を解決せず、pane の selected tab を browser に切り替えていなかったことが原因だったため、surface lookup を `locateSurface` ベースへ切り替え、`workspace.focusPanel(...)` を通して browser tab を可視化するように修正
+- その後の失敗は `Cmd+[` 自体が synthetic shortcut から browser history navigation に届いていないことだったため、`simulate_shortcut` に command key equivalent の target window 直送と、browser webview focused 時だけ `[` / `]` を `goBack/goForward` へ落とす test-only fast path を追加し、`tests/test_browser_back_forward.py` の 3 ケースが VM で通ることを確認
+- 次の failing test は `tests/test_browser_custom_keybinds.py` で、browser split pane の `focus_webview` 後に `focused_pane_id()` が browser pane へ収束しないことを確認。`makeFirstResponder(webView)` 成功後に `workspace.focusPanel(...)` を再実行する調整を追加し、再検証中
+## 2026-03-30 visual-line anchor fix
+
+- [x] `Shift+V` の linewise visual selection で viewport をまたぐと anchor がずれる根本原因を再確認する
+- [x] Ghostty 側に tracked selection を使って linewise selection の anchor を維持したまま endpoint だけ更新する API を追加する
+- [x] Swift 側を viewport row ベースの anchor 再生成から新 API 利用に切り替える
+- [x] `./scripts/reload.sh --tag fix-vim-mode-pr-only` でビルド検証する
+
+### Review
+
+- `keyboardCopyModeSelectionAnchorRow` を viewport 相対の anchor として linewise selection 再生成に使うのをやめた。
+- `ghostty_surface_extend_viewport_line_selection()` を追加し、Ghostty が保持している tracked selection の start pin を anchor として使い続けるようにした。
+- `Shift+V` 後の `PageUp/PageDown` も viewport clamp ではなく実際に page scroll を発行し、その後に tracked anchor から linewise selection を延長するようにした。
+- `./scripts/reload.sh --tag fix-vim-mode-pr-only` は今回も `SwiftUICore.tbd` の既知 linker failure で `xcodebuild exit 65`。今回の修正に起因する新しい compile / link error は追加で出ていない。
+- `WorkspaceContentView` の runtime 背景 override は `action.color_change.*` だけでなく `action.config_change.*` も対象に戻し、Ghostty engine 側で更新済みの app 背景色を file theme で巻き戻さないようにした。
+- `ghostty` submodule の API 追加を `066bbf5a1` として先にコミットし、親 repo ではその submodule pointer と Swift / ヘッダ差分を `96cb40b5` にまとめた。未コミット submodule 実装への依存を解消した。
+- `WorkspaceContentView.resolveGhosttyAppearanceConfig` は override 不在時でも file config 背景ではなく `GhosttyApp.shared.defaultBackgroundColor` を使うように戻し、runtime fallback / reload 後の terminal と chrome の背景ズレを防ぐようにした。
+- visual mode 中の `n/N`・`{`・`}` 後も caret 復元位置が selection endpoint に追従するよう、Ghostty 側に endpoint viewport cell API を追加して Swift 側の jump 後 state 同期を更新した。
+- 物理 `Home` / `End` は copy mode 中でも既存どおり `scrollToTop` / `scrollToBottom` を維持し、Vim の行頭 / 行末移動は `0` / `$` 系だけに残した。

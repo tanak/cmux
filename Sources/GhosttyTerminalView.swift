@@ -1072,6 +1072,36 @@ enum TerminalKeyboardCopyModeResolution: Equatable {
     case consume
 }
 
+enum TerminalKeyboardCopyModePromptJumpReanchorPlan: Equatable {
+    case moveCursor(row: Int, column: Int)
+    case extendSelection(row: Int, column: Int)
+    case extendLineSelection(row: Int)
+}
+
+struct TerminalKeyboardCopyModeProjectedCursor: Equatable {
+    var row: Int
+    var column: Int
+}
+
+struct TerminalKeyboardCopyModeCursorMovePlan: Equatable {
+    var row: Int
+    var column: Int
+    var scrollDelta: Int
+}
+
+struct TerminalKeyboardCopyModeSelectionModeState: Equatable {
+    var visualActive: Bool
+    var visualLineActive: Bool
+}
+
+struct TerminalKeyboardCopyModeSelectionActionPlan: Equatable {
+    var nextModeState: TerminalKeyboardCopyModeSelectionModeState
+    var restoreCursorSelection: Bool
+    var clearSelectionFirst: Bool
+    var startsLineSelectionFromCurrentCursor: Bool
+    var convertsExistingVisualSelectionToLineMode: Bool
+}
+
 private let terminalKeyboardCopyModeMaxCount = 9_999
 
 private var terminalKeyboardCopyModeIndicatorText: String {
@@ -1154,6 +1184,7 @@ func terminalKeyboardCopyModeAction(
     charactersIgnoringModifiers: String?,
     modifierFlags: NSEvent.ModifierFlags,
     hasSelection: Bool,
+    isLineSelection: Bool = false,
     cursorVisible: Bool = false
 ) -> TerminalKeyboardCopyModeAction? {
     let normalized = terminalKeyboardCopyModeNormalizedModifiers(modifierFlags)
@@ -1225,7 +1256,7 @@ func terminalKeyboardCopyModeAction(
         return .exit
     case "v":
         if normalized == [.shift] {
-            return hasSelection ? .clearSelection : .startLineSelection
+            return isLineSelection ? .clearSelection : .startLineSelection
         }
         return hasSelection ? .clearSelection : .startSelection
     case "y":
@@ -1284,6 +1315,7 @@ func terminalKeyboardCopyModeResolve(
     charactersIgnoringModifiers: String?,
     modifierFlags: NSEvent.ModifierFlags,
     hasSelection: Bool,
+    isLineSelection: Bool = false,
     cursorVisible: Bool = false,
     state: inout TerminalKeyboardCopyModeInputState
 ) -> TerminalKeyboardCopyModeResolution {
@@ -1350,6 +1382,7 @@ func terminalKeyboardCopyModeResolve(
         charactersIgnoringModifiers: charactersIgnoringModifiers,
         modifierFlags: modifierFlags,
         hasSelection: hasSelection,
+        isLineSelection: isLineSelection,
         cursorVisible: cursorVisible
     ) else {
         state.reset()
@@ -1359,6 +1392,169 @@ func terminalKeyboardCopyModeResolve(
     let count = terminalKeyboardCopyModeClampCount(state.countPrefix ?? 1)
     state.reset()
     return .perform(action, count: count)
+}
+
+func terminalKeyboardCopyModePromptJumpReanchorPlan(
+    isVisualActive: Bool,
+    isLineSelection: Bool,
+    promptRow: Int,
+    promptColumn: Int
+) -> TerminalKeyboardCopyModePromptJumpReanchorPlan {
+    if isLineSelection {
+        return .extendLineSelection(row: promptRow)
+    }
+    if isVisualActive {
+        return .extendSelection(row: promptRow, column: promptColumn)
+    }
+    return .moveCursor(row: promptRow, column: promptColumn)
+}
+
+func terminalKeyboardCopyModeProjectedCursor(
+    row: Int,
+    column: Int,
+    direction: TerminalKeyboardCopyModeSelectionMove,
+    repeatCount: Int,
+    maxRow: Int,
+    maxColumn: Int,
+    canScrollUp: Bool,
+    canScrollDown: Bool
+) -> TerminalKeyboardCopyModeProjectedCursor {
+    let plan = terminalKeyboardCopyModeCursorMovePlan(
+        row: row,
+        column: column,
+        direction: direction,
+        repeatCount: repeatCount,
+        maxRow: maxRow,
+        maxColumn: maxColumn,
+        canScrollUp: canScrollUp,
+        canScrollDown: canScrollDown
+    )
+    return .init(row: plan.row, column: plan.column)
+}
+
+func terminalKeyboardCopyModeCursorMovePlan(
+    row: Int,
+    column: Int,
+    direction: TerminalKeyboardCopyModeSelectionMove,
+    repeatCount: Int,
+    maxRow: Int,
+    maxColumn: Int,
+    canScrollUp: Bool,
+    canScrollDown: Bool
+) -> TerminalKeyboardCopyModeCursorMovePlan {
+    var projectedRow = row
+    var projectedColumn = column
+    var scrollDelta = 0
+
+    switch direction {
+    case .left:
+        var remaining = repeatCount
+        while remaining > 0 {
+            if projectedColumn > 0 {
+                projectedColumn -= 1
+            } else if projectedRow > 0 {
+                projectedRow -= 1
+                projectedColumn = maxColumn
+            } else if canScrollUp {
+                scrollDelta -= 1
+                projectedColumn = maxColumn
+            }
+            remaining -= 1
+        }
+    case .right:
+        var remaining = repeatCount
+        while remaining > 0 {
+            if projectedColumn < maxColumn {
+                projectedColumn += 1
+            } else if projectedRow < maxRow {
+                projectedRow += 1
+                projectedColumn = 0
+            } else if canScrollDown {
+                scrollDelta += 1
+                projectedColumn = 0
+            }
+            remaining -= 1
+        }
+    case .up:
+        let stepsWithinViewport = min(repeatCount, projectedRow)
+        projectedRow -= stepsWithinViewport
+        if canScrollUp {
+            scrollDelta -= (repeatCount - stepsWithinViewport)
+        }
+    case .down:
+        let stepsWithinViewport = min(repeatCount, maxRow - projectedRow)
+        projectedRow += stepsWithinViewport
+        if canScrollDown {
+            scrollDelta += (repeatCount - stepsWithinViewport)
+        }
+    case .pageUp, .home:
+        projectedRow = 0
+    case .pageDown, .end:
+        projectedRow = maxRow
+    case .beginningOfLine:
+        projectedColumn = 0
+    case .endOfLine:
+        projectedColumn = maxColumn
+    }
+
+    return .init(row: projectedRow, column: projectedColumn, scrollDelta: scrollDelta)
+}
+
+func terminalKeyboardCopyModeSelectionModeState(
+    current: TerminalKeyboardCopyModeSelectionModeState,
+    action: TerminalKeyboardCopyModeAction
+) -> TerminalKeyboardCopyModeSelectionModeState? {
+    switch action {
+    case .startSelection:
+        return .init(visualActive: true, visualLineActive: false)
+    case .startLineSelection:
+        return .init(visualActive: false, visualLineActive: true)
+    case .clearSelection:
+        return .init(visualActive: false, visualLineActive: false)
+    default:
+        return nil
+    }
+}
+
+func terminalKeyboardCopyModeSelectionActionPlan(
+    current: TerminalKeyboardCopyModeSelectionModeState,
+    action: TerminalKeyboardCopyModeAction
+) -> TerminalKeyboardCopyModeSelectionActionPlan? {
+    guard let nextModeState = terminalKeyboardCopyModeSelectionModeState(
+        current: current,
+        action: action
+    ) else {
+        return nil
+    }
+
+    switch action {
+    case .startSelection:
+        return .init(
+            nextModeState: nextModeState,
+            restoreCursorSelection: true,
+            clearSelectionFirst: false,
+            startsLineSelectionFromCurrentCursor: false,
+            convertsExistingVisualSelectionToLineMode: false
+        )
+    case .startLineSelection:
+        return .init(
+            nextModeState: nextModeState,
+            restoreCursorSelection: false,
+            clearSelectionFirst: false,
+            startsLineSelectionFromCurrentCursor: !current.visualActive,
+            convertsExistingVisualSelectionToLineMode: current.visualActive
+        )
+    case .clearSelection:
+        return .init(
+            nextModeState: nextModeState,
+            restoreCursorSelection: true,
+            clearSelectionFirst: true,
+            startsLineSelectionFromCurrentCursor: false,
+            convertsExistingVisualSelectionToLineMode: false
+        )
+    default:
+        return nil
+    }
 }
 
 private final class GhosttySurfaceCallbackContext {
@@ -5334,7 +5530,6 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
     /// movements should extend the selection (visual) or scroll the viewport.
     private var keyboardCopyModeVisualActive = false
     private var keyboardCopyModeVisualLineActive = false
-    private var keyboardCopyModeSelectionAnchorRow: Int?
     fileprivate var isKeyboardCopyModeActive: Bool { keyboardCopyModeActive }
     fileprivate var currentKeyStateIndicatorText: String? {
         if let name = keyTables.last {
@@ -5960,7 +6155,6 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         keyboardCopyModeInputState.reset()
         keyboardCopyModeVisualActive = false
         keyboardCopyModeVisualLineActive = false
-        keyboardCopyModeSelectionAnchorRow = nil
         keyboardCopyModeActive = active
         if active, let surface {
             _ = ghostty_surface_clear_selection_compat(surface)
@@ -6048,7 +6242,6 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             "visualLine=\(keyboardCopyModeVisualLineActive ? 1 : 0) " +
             "cursor=(r:\(keyboardCopyModeViewportRow.map(String.init) ?? "nil") " +
             "c:\(keyboardCopyModeCursorColumn.map(String.init) ?? "nil")) " +
-            "anchorRow=\(keyboardCopyModeSelectionAnchorRow.map(String.init) ?? "nil") " +
             "\(selectionLabel)"
         )
     }
@@ -6064,6 +6257,24 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
     private func updateKeyboardCopyModeCursorState(cursorCell: TerminalKeyboardCopyModeCursorCell) {
         keyboardCopyModeViewportRow = cursorCell.row
         keyboardCopyModeCursorColumn = cursorCell.column
+    }
+
+    private func syncKeyboardCopyModeCursorState(
+        surface: ghostty_surface_t,
+        fallbackRow: Int? = nil,
+        preserveColumn: Bool = false,
+        debugLabel: String? = nil
+    ) {
+        let preservedColumn = preserveColumn ? keyboardCopyModeCursorColumn : nil
+        refreshKeyboardCopyModeCursorStateFromSelectionEndpoint(surface: surface, fallbackRow: fallbackRow)
+        if let preservedColumn {
+            keyboardCopyModeCursorColumn = preservedColumn
+        }
+#if DEBUG
+        if let debugLabel {
+            logKeyboardCopyModeState(debugLabel, surface: surface)
+        }
+#endif
     }
 
     private func selectKeyboardCopyModeCursorCell(
@@ -6134,7 +6345,9 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         var y: UInt16 = 0
         if ghostty_surface_selection_endpoint_cell(surface, &x, &y) {
             keyboardCopyModeViewportRow = Int(y)
-            keyboardCopyModeCursorColumn = Int(x)
+            if !keyboardCopyModeVisualLineActive {
+                keyboardCopyModeCursorColumn = Int(x)
+            }
 #if DEBUG
             logKeyboardCopyModeState("refreshCursorFromSelectionEndpoint", surface: surface)
 #endif
@@ -6144,6 +6357,19 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         refreshKeyboardCopyModeCursorStateFromCurrentSelection(surface: surface, fallbackRow: fallbackRow)
     }
 
+    private func syncKeyboardCopyModeLineSelectionFromSelectionEndpoint(
+        surface: ghostty_surface_t,
+        fallbackRow: Int? = nil
+    ) {
+        syncKeyboardCopyModeCursorState(
+            surface: surface,
+            fallbackRow: fallbackRow,
+            preserveColumn: true
+        )
+        guard let currentRow = keyboardCopyModeViewportRow else { return }
+        _ = extendKeyboardCopyModeLineSelection(surface: surface, currentRow: currentRow)
+    }
+
     private func moveKeyboardCopyModeCursor(
         surface: ghostty_surface_t,
         direction: TerminalKeyboardCopyModeSelectionMove,
@@ -6151,42 +6377,33 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
     ) {
         guard let metrics = keyboardCopyModeGridMetrics(surface: surface) else { return }
 
-        var row = keyboardCopyModeViewportRow ?? keyboardCopyModeImeViewportRow(surface: surface)
-        var column = keyboardCopyModeCursorColumn ?? 0
+        let row = keyboardCopyModeViewportRow ?? keyboardCopyModeImeViewportRow(surface: surface)
+        let column = keyboardCopyModeCursorColumn ?? 0
         let maxRow = metrics.rows - 1
+        let maxColumn = metrics.cols - 1
+        let canScrollUp = !ghostty_surface_viewport_is_top(surface)
+        let canScrollDown = !ghostty_surface_viewport_is_bottom(surface)
 
-        switch direction {
-        case .left:
-            column -= repeatCount
-        case .right:
-            column += repeatCount
-        case .home, .beginningOfLine:
-            column = 0
-        case .end, .endOfLine:
-            column = metrics.cols - 1
-        case .up:
-            let stepsWithinViewport = min(repeatCount, row)
-            row -= stepsWithinViewport
-            let remaining = repeatCount - stepsWithinViewport
-            if remaining > 0 {
-                _ = performBindingAction("scroll_page_lines:\(-remaining)")
-                row = 0
-            }
-        case .down:
-            let stepsWithinViewport = min(repeatCount, maxRow - row)
-            row += stepsWithinViewport
-            let remaining = repeatCount - stepsWithinViewport
-            if remaining > 0 {
-                _ = performBindingAction("scroll_page_lines:\(remaining)")
-                row = maxRow
-            }
-        case .pageUp:
-            row -= max(metrics.rows - 1, 1) * repeatCount
-        case .pageDown:
-            row += max(metrics.rows - 1, 1) * repeatCount
+        let plan = terminalKeyboardCopyModeCursorMovePlan(
+            row: row,
+            column: column,
+            direction: direction,
+            repeatCount: repeatCount,
+            maxRow: maxRow,
+            maxColumn: maxColumn,
+            canScrollUp: canScrollUp,
+            canScrollDown: canScrollDown
+        )
+
+        if plan.scrollDelta != 0 {
+            _ = performBindingAction("scroll_page_lines:\(plan.scrollDelta)")
         }
 
-        _ = selectKeyboardCopyModeCursorCell(surface: surface, row: row, column: column)
+        _ = selectKeyboardCopyModeCursorCell(
+            surface: surface,
+            row: plan.row,
+            column: plan.column
+        )
     }
 
     private func selectKeyboardCopyModeLineRange(
@@ -6209,11 +6426,12 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             return false
         }
 
-        keyboardCopyModeViewportRow = clampedCurrentRow
-        keyboardCopyModeCursorColumn = clampedColumn
-#if DEBUG
-        logKeyboardCopyModeState("selectViewportLineRange", surface: surface)
-#endif
+        syncKeyboardCopyModeCursorState(
+            surface: surface,
+            fallbackRow: clampedCurrentRow,
+            preserveColumn: true,
+            debugLabel: "selectViewportLineRange"
+        )
         return true
     }
 
@@ -6232,11 +6450,42 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             return false
         }
 
-        keyboardCopyModeViewportRow = clampedCurrentRow
+        syncKeyboardCopyModeCursorState(
+            surface: surface,
+            fallbackRow: clampedCurrentRow,
+            preserveColumn: true,
+            debugLabel: "extendViewportLineSelection"
+        )
         keyboardCopyModeCursorColumn = clampedColumn
-#if DEBUG
-        logKeyboardCopyModeState("extendViewportLineSelection", surface: surface)
-#endif
+        return true
+    }
+
+    private func extendKeyboardCopyModeSelection(
+        surface: ghostty_surface_t,
+        currentRow: Int,
+        currentColumn: Int? = nil
+    ) -> Bool {
+        guard let metrics = keyboardCopyModeGridMetrics(surface: surface) else { return false }
+
+        let clampedCurrentRow = max(0, min(metrics.rows - 1, currentRow))
+        let clampedCurrentColumn = max(
+            0,
+            min(metrics.cols - 1, currentColumn ?? keyboardCopyModeCursorColumn ?? 0)
+        )
+        guard ghostty_surface_extend_viewport_selection(
+            surface,
+            UInt16(clampedCurrentColumn),
+            UInt16(clampedCurrentRow)
+        ) else {
+            return false
+        }
+
+        syncKeyboardCopyModeCursorState(
+            surface: surface,
+            fallbackRow: clampedCurrentRow,
+            debugLabel: "extendViewportSelection"
+        )
+        keyboardCopyModeCursorColumn = clampedCurrentColumn
         return true
     }
 
@@ -6271,11 +6520,15 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         case .pageDown:
             performBindingAction("scroll_page_down", repeatCount: repeatCount)
             row = maxRow
-        case .home, .beginningOfLine:
-            row = 0
-        case .end, .endOfLine:
-            row = maxRow
-        case .left, .right:
+        case .home:
+            performBindingAction("adjust_selection:\(direction.rawValue)", repeatCount: repeatCount)
+            syncKeyboardCopyModeLineSelectionFromSelectionEndpoint(surface: surface, fallbackRow: row)
+            return
+        case .end:
+            performBindingAction("adjust_selection:\(direction.rawValue)", repeatCount: repeatCount)
+            syncKeyboardCopyModeLineSelectionFromSelectionEndpoint(surface: surface, fallbackRow: row)
+            return
+        case .beginningOfLine, .endOfLine, .left, .right:
             break
         }
 
@@ -6287,34 +6540,26 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         direction: TerminalKeyboardCopyModeSelectionMove,
         repeatCount: Int
     ) {
-        guard let metrics = keyboardCopyModeGridMetrics(surface: surface) else { return }
-
-        var row = keyboardCopyModeViewportRow ?? keyboardCopyModeImeViewportRow(surface: surface)
-        var column = keyboardCopyModeCursorColumn ?? 0
-        let maxRow = metrics.rows - 1
-        let maxColumn = metrics.cols - 1
-
-        switch direction {
-        case .left:
-            column = max(0, column - repeatCount)
-        case .right:
-            column = min(maxColumn, column + repeatCount)
-        case .up:
-            row = max(0, row - repeatCount)
-        case .down:
-            row = min(maxRow, row + repeatCount)
-        case .pageUp, .home:
-            row = 0
-        case .pageDown, .end:
-            row = maxRow
-        case .beginningOfLine:
-            column = 0
-        case .endOfLine:
-            column = maxColumn
+        if ghostty_surface_has_selection(surface) {
+            refreshKeyboardCopyModeCursorStateFromSelectionEndpoint(surface: surface)
+            return
         }
 
-        keyboardCopyModeViewportRow = row
-        keyboardCopyModeCursorColumn = column
+        guard let metrics = keyboardCopyModeGridMetrics(surface: surface) else { return }
+
+        let projected = terminalKeyboardCopyModeProjectedCursor(
+            row: keyboardCopyModeViewportRow ?? keyboardCopyModeImeViewportRow(surface: surface),
+            column: keyboardCopyModeCursorColumn ?? 0,
+            direction: direction,
+            repeatCount: repeatCount,
+            maxRow: metrics.rows - 1,
+            maxColumn: metrics.cols - 1,
+            canScrollUp: !ghostty_surface_viewport_is_top(surface),
+            canScrollDown: !ghostty_surface_viewport_is_bottom(surface)
+        )
+
+        keyboardCopyModeViewportRow = projected.row
+        keyboardCopyModeCursorColumn = projected.column
     }
 
     private func copyCurrentViewportLinesToClipboard(
@@ -6361,6 +6606,204 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         return performBindingAction("copy_to_clipboard")
     }
 
+    private func handleKeyboardCopyModeSelectionAction(
+        _ action: TerminalKeyboardCopyModeAction,
+        surface: ghostty_surface_t,
+        count: Int
+    ) -> Bool {
+        let currentModeState = TerminalKeyboardCopyModeSelectionModeState(
+            visualActive: keyboardCopyModeVisualActive,
+            visualLineActive: keyboardCopyModeVisualLineActive
+        )
+        let nextModeState = terminalKeyboardCopyModeSelectionModeState(
+            current: currentModeState,
+            action: action
+        )
+        let plan = terminalKeyboardCopyModeSelectionActionPlan(
+            current: currentModeState,
+            action: action
+        )
+        switch action {
+        case .startSelection:
+            keyboardCopyModeVisualActive = nextModeState?.visualActive ?? true
+            keyboardCopyModeVisualLineActive = nextModeState?.visualLineActive ?? false
+            if plan?.restoreCursorSelection == true {
+                restoreKeyboardCopyModeCursorSelection(surface: surface)
+            }
+            return true
+        case .startLineSelection:
+            let currentRow = keyboardCopyModeViewportRow ?? keyboardCopyModeImeViewportRow(surface: surface)
+            keyboardCopyModeVisualActive = nextModeState?.visualActive ?? false
+            keyboardCopyModeVisualLineActive = nextModeState?.visualLineActive ?? true
+            if plan?.convertsExistingVisualSelectionToLineMode == true {
+                let preservedColumn = keyboardCopyModeCursorColumn
+                if ghostty_surface_convert_selection_to_viewport_line_mode(surface) {
+                    syncKeyboardCopyModeLineSelectionFromSelectionEndpoint(
+                        surface: surface,
+                        fallbackRow: currentRow
+                    )
+                } else {
+                    _ = selectKeyboardCopyModeLineRange(
+                        surface: surface,
+                        anchorRow: currentRow,
+                        currentRow: currentRow
+                    )
+                }
+                if let preservedColumn {
+                    keyboardCopyModeCursorColumn = preservedColumn
+                }
+            } else if plan?.startsLineSelectionFromCurrentCursor == true {
+                _ = selectKeyboardCopyModeLineRange(
+                    surface: surface,
+                    anchorRow: currentRow,
+                    currentRow: currentRow
+                )
+            }
+            return true
+        case .clearSelection:
+            keyboardCopyModeVisualActive = nextModeState?.visualActive ?? false
+            keyboardCopyModeVisualLineActive = nextModeState?.visualLineActive ?? false
+            if plan?.clearSelectionFirst == true {
+                _ = ghostty_surface_clear_selection(surface)
+            }
+            if plan?.restoreCursorSelection == true {
+                restoreKeyboardCopyModeCursorSelection(surface: surface)
+            }
+            return true
+        case .copyAndExit:
+            _ = performBindingAction("copy_to_clipboard")
+            _ = ghostty_surface_clear_selection(surface)
+            setKeyboardCopyModeActive(false)
+            return true
+        case .copyLineAndExit:
+            let startRow = currentKeyboardCopyModeViewportRow(surface: surface)
+            _ = copyCurrentViewportLinesToClipboard(
+                surface: surface,
+                startRow: startRow,
+                lineCount: count
+            )
+            _ = ghostty_surface_clear_selection(surface)
+            setKeyboardCopyModeActive(false)
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func handleKeyboardCopyModeScrollOrJumpAction(
+        _ action: TerminalKeyboardCopyModeAction,
+        surface: ghostty_surface_t,
+        count: Int
+    ) -> Bool {
+        switch action {
+        case let .scrollLines(delta):
+            _ = performBindingAction("scroll_page_lines:\(delta * count)")
+            restoreKeyboardCopyModeCursorSelection(surface: surface)
+            return true
+        case let .scrollPage(delta):
+            performBindingAction(delta > 0 ? "scroll_page_down" : "scroll_page_up", repeatCount: count)
+            restoreKeyboardCopyModeCursorSelection(surface: surface)
+            return true
+        case let .scrollHalfPage(delta):
+            let fraction = delta > 0 ? 0.5 : -0.5
+            performBindingAction("scroll_page_fractional:\(fraction)", repeatCount: count)
+            restoreKeyboardCopyModeCursorSelection(surface: surface)
+            return true
+        case .scrollToTop:
+            _ = performBindingAction("scroll_to_top")
+            keyboardCopyModeViewportRow = 0
+            restoreKeyboardCopyModeCursorSelection(surface: surface)
+            return true
+        case .scrollToBottom:
+            _ = performBindingAction("scroll_to_bottom")
+            keyboardCopyModeViewportRow = max(Int(ghostty_surface_size(surface).rows) - 1, 0)
+            restoreKeyboardCopyModeCursorSelection(surface: surface)
+            return true
+        case let .jumpToPrompt(delta):
+            var promptX: UInt16 = 0
+            var promptY: UInt16 = 0
+            guard ghostty_surface_jump_to_prompt_cell(
+                surface,
+                Int16(delta * count),
+                &promptX,
+                &promptY
+            ) else {
+                return true
+            }
+            let promptColumn = Int(promptX)
+            let promptRow = Int(promptY)
+            switch terminalKeyboardCopyModePromptJumpReanchorPlan(
+                isVisualActive: keyboardCopyModeVisualActive,
+                isLineSelection: keyboardCopyModeVisualLineActive,
+                promptRow: promptRow,
+                promptColumn: promptColumn
+            ) {
+            case let .extendLineSelection(row):
+                _ = extendKeyboardCopyModeLineSelection(surface: surface, currentRow: row)
+            case let .extendSelection(row, column):
+                _ = extendKeyboardCopyModeSelection(
+                    surface: surface,
+                    currentRow: row,
+                    currentColumn: column
+                )
+            case let .moveCursor(row, column):
+                _ = selectKeyboardCopyModeCursorCell(
+                    surface: surface,
+                    row: row,
+                    column: column
+                )
+            }
+            return true
+        case .startSearch:
+            _ = performBindingAction("start_search")
+            return true
+        case .searchNext:
+            performBindingAction("navigate_search:next", repeatCount: count)
+            if keyboardCopyModeVisualLineActive {
+                syncKeyboardCopyModeLineSelectionFromSelectionEndpoint(surface: surface)
+            } else {
+                refreshKeyboardCopyModeCursorStateFromSelectionEndpoint(surface: surface)
+            }
+            return true
+        case .searchPrevious:
+            performBindingAction("navigate_search:previous", repeatCount: count)
+            if keyboardCopyModeVisualLineActive {
+                syncKeyboardCopyModeLineSelectionFromSelectionEndpoint(surface: surface)
+            } else {
+                refreshKeyboardCopyModeCursorStateFromSelectionEndpoint(surface: surface)
+            }
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func handleKeyboardCopyModeMoveAction(
+        _ action: TerminalKeyboardCopyModeAction,
+        surface: ghostty_surface_t,
+        count: Int
+    ) -> Bool {
+        switch action {
+        case let .moveCursor(direction):
+            moveKeyboardCopyModeCursor(surface: surface, direction: direction, repeatCount: count)
+            return true
+        case let .adjustSelection(direction):
+            if keyboardCopyModeVisualLineActive {
+                adjustKeyboardCopyModeLineSelection(surface: surface, direction: direction, repeatCount: count)
+            } else {
+                performBindingAction("adjust_selection:\(direction.rawValue)", repeatCount: count)
+                updateKeyboardCopyModeCursorStateAfterAdjustingSelection(
+                    surface: surface,
+                    direction: direction,
+                    repeatCount: count
+                )
+            }
+            return true
+        default:
+            return false
+        }
+    }
+
     private func handleKeyboardCopyModeIfNeeded(_ event: NSEvent, surface: ghostty_surface_t) -> Bool {
         guard keyboardCopyModeActive else { return false }
 
@@ -6378,6 +6821,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             charactersIgnoringModifiers: event.charactersIgnoringModifiers,
             modifierFlags: event.modifierFlags,
             hasSelection: hasSelection,
+            isLineSelection: keyboardCopyModeVisualLineActive,
             cursorVisible: cursorVisible,
             state: &keyboardCopyModeInputState
         )
@@ -6389,82 +6833,22 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         dlog("copymode.action action=\(String(describing: action)) count=\(count)")
 #endif
 
+        if handleKeyboardCopyModeSelectionAction(action, surface: surface, count: count) {
+            return true
+        }
+        if handleKeyboardCopyModeScrollOrJumpAction(action, surface: surface, count: count) {
+            return true
+        }
+        if handleKeyboardCopyModeMoveAction(action, surface: surface, count: count) {
+            return true
+        }
+
         switch action {
         case .exit:
             _ = ghostty_surface_clear_selection_compat(surface)
             setKeyboardCopyModeActive(false)
-        case .startSelection:
-            keyboardCopyModeVisualLineActive = false
-            restoreKeyboardCopyModeCursorSelection(surface: surface)
-            keyboardCopyModeSelectionAnchorRow = keyboardCopyModeViewportRow
-            keyboardCopyModeVisualActive = true
-        case .startLineSelection:
-            keyboardCopyModeVisualActive = false
-            keyboardCopyModeVisualLineActive = true
-            let anchorRow = keyboardCopyModeViewportRow ?? keyboardCopyModeImeViewportRow(surface: surface)
-            keyboardCopyModeSelectionAnchorRow = anchorRow
-            _ = selectKeyboardCopyModeLineRange(surface: surface, anchorRow: anchorRow, currentRow: anchorRow)
-        case .clearSelection:
-            keyboardCopyModeVisualActive = false
-            keyboardCopyModeVisualLineActive = false
-            keyboardCopyModeSelectionAnchorRow = nil
-            _ = ghostty_surface_clear_selection_compat(surface)
-            restoreKeyboardCopyModeCursorSelection(surface: surface)
-        case .copyAndExit:
-            _ = performBindingAction("copy_to_clipboard")
-            _ = ghostty_surface_clear_selection_compat(surface)
-            setKeyboardCopyModeActive(false)
-        case .copyLineAndExit:
-            let startRow = currentKeyboardCopyModeViewportRow(surface: surface)
-            _ = copyCurrentViewportLinesToClipboard(
-                surface: surface,
-                startRow: startRow,
-                lineCount: count
-            )
-            _ = ghostty_surface_clear_selection_compat(surface)
-            setKeyboardCopyModeActive(false)
-        case let .scrollLines(delta):
-            _ = performBindingAction("scroll_page_lines:\(delta * count)")
-            restoreKeyboardCopyModeCursorSelection(surface: surface)
-        case let .scrollPage(delta):
-            performBindingAction(delta > 0 ? "scroll_page_down" : "scroll_page_up", repeatCount: count)
-            restoreKeyboardCopyModeCursorSelection(surface: surface)
-        case let .scrollHalfPage(delta):
-            let fraction = delta > 0 ? 0.5 : -0.5
-            performBindingAction("scroll_page_fractional:\(fraction)", repeatCount: count)
-            restoreKeyboardCopyModeCursorSelection(surface: surface)
-        case .scrollToTop:
-            _ = performBindingAction("scroll_to_top")
-            keyboardCopyModeViewportRow = 0
-            restoreKeyboardCopyModeCursorSelection(surface: surface)
-        case .scrollToBottom:
-            _ = performBindingAction("scroll_to_bottom")
-            keyboardCopyModeViewportRow = max(Int(ghostty_surface_size(surface).rows) - 1, 0)
-            restoreKeyboardCopyModeCursorSelection(surface: surface)
-        case let .jumpToPrompt(delta):
-            _ = performBindingAction("jump_to_prompt:\(delta * count)")
-            refreshKeyboardCopyModeCursorStateFromSelectionEndpoint(surface: surface)
-        case .startSearch:
-            _ = performBindingAction("start_search")
-        case .searchNext:
-            performBindingAction("navigate_search:next", repeatCount: count)
-            refreshKeyboardCopyModeCursorStateFromSelectionEndpoint(surface: surface)
-        case .searchPrevious:
-            performBindingAction("navigate_search:previous", repeatCount: count)
-            refreshKeyboardCopyModeCursorStateFromSelectionEndpoint(surface: surface)
-        case let .moveCursor(direction):
-            moveKeyboardCopyModeCursor(surface: surface, direction: direction, repeatCount: count)
-        case let .adjustSelection(direction):
-            if keyboardCopyModeVisualLineActive {
-                adjustKeyboardCopyModeLineSelection(surface: surface, direction: direction, repeatCount: count)
-            } else {
-                performBindingAction("adjust_selection:\(direction.rawValue)", repeatCount: count)
-                updateKeyboardCopyModeCursorStateAfterAdjustingSelection(
-                    surface: surface,
-                    direction: direction,
-                    repeatCount: count
-                )
-            }
+        default:
+            break
         }
         return true
     }

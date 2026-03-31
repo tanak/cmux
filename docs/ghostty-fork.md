@@ -123,6 +123,50 @@ tend to conflict together during rebases.
 Fork main now carries the section 8 APC handling fix plus later upstream merges;
 the current cmux pin is the head listed above.
 
+### 8) viewport selection extension API for copy mode
+
+- Commit: `c9a9f7ede` (Add viewport selection extension API)
+- Files:
+  - `src/Surface.zig`
+  - `src/apprt/embedded.zig`
+  - `include/ghostty.h`
+- Summary:
+  - Adds `ghostty_surface_extend_viewport_selection` so cmux can move a keyboard copy-mode selection endpoint to a viewport cell while preserving the tracked anchor.
+  - Used by cmux prompt-jump handling in keyboard copy mode so `{` / `}` re-anchor the logical cursor/selection to the jumped prompt instead of leaving it on the previous history row.
+
+### 9) viewport boundary API for copy mode cursor motion
+
+- Commit: `93dc08f0d` (`Add viewport boundary query API`)
+- Files:
+  - `src/Surface.zig`
+  - `src/apprt/embedded.zig`
+  - `include/ghostty.h`
+- Summary:
+  - Adds `ghostty_surface_viewport_is_top` and `ghostty_surface_viewport_is_bottom` so cmux can detect when keyboard copy-mode cursor motion has reached a real scrollback boundary.
+  - Used by cmux `h` / `l` handling to prevent false wraparound when a boundary scroll request becomes a no-op at the very top or bottom of scrollback.
+
+### 10) prompt jump viewport cell API for copy mode
+
+- Commit: `a45cc4e03` (`Add prompt jump viewport cell API`)
+- Files:
+  - `src/Surface.zig`
+  - `src/apprt/embedded.zig`
+  - `include/ghostty.h`
+- Summary:
+  - Adds `ghostty_surface_jump_to_prompt_cell` so cmux can jump to a semantic prompt and get the actual viewport cell of the landed prompt in one step.
+  - Used by keyboard copy mode `{` / `}` so prompt jumps re-anchor to the real prompt row even when Ghostty keeps the viewport in the active area and the prompt appears below row 0.
+
+### 11) linewise conversion API for copy-mode visual selection
+
+- Commit: `d843a9f77` (`Add linewise selection conversion API`)
+- Files:
+  - `src/Surface.zig`
+  - `src/apprt/embedded.zig`
+  - `include/ghostty.h`
+- Summary:
+  - Adds `ghostty_surface_convert_selection_to_viewport_line_mode` so cmux can convert an existing characterwise visual selection into linewise mode without rebuilding the range in Swift.
+  - The conversion preserves Ghostty's tracked active end, which prevents upward selections from flipping anchor/current semantics when switching from `v` to `V`.
+
 ## Upstreamed fork changes
 
 ### cursor-click-to-move respects OSC 133 click-to-move

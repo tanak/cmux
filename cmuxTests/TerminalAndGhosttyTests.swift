@@ -746,7 +746,7 @@ final class TerminalKeyboardCopyModeActionTests: XCTestCase {
         XCTAssertFalse(terminalKeyboardCopyModeShouldBypassForShortcut(modifierFlags: [.control]))
     }
 
-    func testJKWithoutSelectionScrollByLine() {
+    func testJKWithoutSelectionDoNothingUntilCursorIsVisible() {
         XCTAssertEqual(
             terminalKeyboardCopyModeAction(
                 keyCode: 38,
@@ -754,7 +754,7 @@ final class TerminalKeyboardCopyModeActionTests: XCTestCase {
                 modifierFlags: [],
                 hasSelection: false
             ),
-            .scrollLines(1)
+            nil
         )
         XCTAssertEqual(
             terminalKeyboardCopyModeAction(
@@ -763,7 +763,30 @@ final class TerminalKeyboardCopyModeActionTests: XCTestCase {
                 modifierFlags: [],
                 hasSelection: false
             ),
-            .scrollLines(-1)
+            nil
+        )
+    }
+
+    func testJKWithoutSelectionMoveCursorWhenCursorIsVisible() {
+        XCTAssertEqual(
+            terminalKeyboardCopyModeAction(
+                keyCode: 38,
+                charactersIgnoringModifiers: "j",
+                modifierFlags: [],
+                hasSelection: false,
+                cursorVisible: true
+            ),
+            .moveCursor(.down)
+        )
+        XCTAssertEqual(
+            terminalKeyboardCopyModeAction(
+                keyCode: 40,
+                charactersIgnoringModifiers: "k",
+                modifierFlags: [],
+                hasSelection: false,
+                cursorVisible: true
+            ),
+            .moveCursor(.up)
         )
     }
 
@@ -773,9 +796,10 @@ final class TerminalKeyboardCopyModeActionTests: XCTestCase {
                 keyCode: 38,
                 charactersIgnoringModifiers: "j",
                 modifierFlags: [.capsLock],
-                hasSelection: false
+                hasSelection: false,
+                cursorVisible: true
             ),
-            .scrollLines(1)
+            .moveCursor(.down)
         )
     }
 
@@ -1036,17 +1060,60 @@ final class TerminalKeyboardCopyModeActionTests: XCTestCase {
                 modifierFlags: [.shift],
                 hasSelection: false
             ),
-            .startSelection
+            .startLineSelection
         )
         XCTAssertEqual(
             terminalKeyboardCopyModeAction(
                 keyCode: 9,
                 charactersIgnoringModifiers: "v",
                 modifierFlags: [.shift],
-                hasSelection: true
+                hasSelection: true,
+                isLineSelection: false
+            ),
+            .startLineSelection
+        )
+        XCTAssertEqual(
+            terminalKeyboardCopyModeAction(
+                keyCode: 9,
+                charactersIgnoringModifiers: "v",
+                modifierFlags: [.shift],
+                hasSelection: true,
+                isLineSelection: true
             ),
             .clearSelection
         )
+    }
+
+    func testShiftVResolveSwitchesVisualSelectionToLineSelection() {
+        var state = TerminalKeyboardCopyModeInputState()
+        XCTAssertEqual(
+            terminalKeyboardCopyModeResolve(
+                keyCode: 9,
+                charactersIgnoringModifiers: "v",
+                modifierFlags: [.shift],
+                hasSelection: true,
+                isLineSelection: false,
+                state: &state
+            ),
+            .perform(.startLineSelection, count: 1)
+        )
+        XCTAssertEqual(state, TerminalKeyboardCopyModeInputState())
+    }
+
+    func testShiftVResolveClearsExistingLineSelection() {
+        var state = TerminalKeyboardCopyModeInputState()
+        XCTAssertEqual(
+            terminalKeyboardCopyModeResolve(
+                keyCode: 9,
+                charactersIgnoringModifiers: "v",
+                modifierFlags: [.shift],
+                hasSelection: true,
+                isLineSelection: true,
+                state: &state
+            ),
+            .perform(.clearSelection, count: 1)
+        )
+        XCTAssertEqual(state, TerminalKeyboardCopyModeInputState())
     }
 
     func testEscapeAlwaysExits() {
@@ -1095,15 +1162,33 @@ final class TerminalKeyboardCopyModeResolveTests: XCTestCase {
     func testCountPrefixAppliesToMotion() {
         var state = TerminalKeyboardCopyModeInputState()
         XCTAssertEqual(resolve(20, chars: "3", hasSelection: false, state: &state), .consume)
-        XCTAssertEqual(resolve(38, chars: "j", hasSelection: false, state: &state), .perform(.scrollLines(1), count: 3))
+        XCTAssertEqual(resolve(38, chars: "j", hasSelection: false, state: &state), .consume)
         XCTAssertEqual(state, TerminalKeyboardCopyModeInputState())
+
+        var cursorVisibleState = TerminalKeyboardCopyModeInputState()
+        XCTAssertEqual(resolve(20, chars: "3", hasSelection: false, state: &cursorVisibleState), .consume)
+        XCTAssertEqual(
+            resolve(38, chars: "j", hasSelection: false, cursorVisible: true, state: &cursorVisibleState),
+            .perform(.moveCursor(.down), count: 3)
+        )
+        XCTAssertEqual(cursorVisibleState, TerminalKeyboardCopyModeInputState())
     }
 
     func testZeroAppendsCountOrActsAsMotion() {
         var state = TerminalKeyboardCopyModeInputState()
         XCTAssertEqual(resolve(19, chars: "2", hasSelection: false, state: &state), .consume)
         XCTAssertEqual(resolve(29, chars: "0", hasSelection: false, state: &state), .consume)
-        XCTAssertEqual(resolve(40, chars: "k", hasSelection: false, state: &state), .perform(.scrollLines(-1), count: 20))
+        XCTAssertEqual(resolve(40, chars: "k", hasSelection: false, state: &state), .consume)
+        XCTAssertEqual(state, TerminalKeyboardCopyModeInputState())
+
+        var cursorVisibleState = TerminalKeyboardCopyModeInputState()
+        XCTAssertEqual(resolve(19, chars: "2", hasSelection: false, state: &cursorVisibleState), .consume)
+        XCTAssertEqual(resolve(29, chars: "0", hasSelection: false, state: &cursorVisibleState), .consume)
+        XCTAssertEqual(
+            resolve(40, chars: "k", hasSelection: false, cursorVisible: true, state: &cursorVisibleState),
+            .perform(.moveCursor(.up), count: 20)
+        )
+        XCTAssertEqual(cursorVisibleState, TerminalKeyboardCopyModeInputState())
 
         var selectionState = TerminalKeyboardCopyModeInputState()
         XCTAssertEqual(
@@ -1133,8 +1218,16 @@ final class TerminalKeyboardCopyModeResolveTests: XCTestCase {
     func testPendingYankLineDoesNotSwallowNextCommand() {
         var state = TerminalKeyboardCopyModeInputState()
         XCTAssertEqual(resolve(16, chars: "y", hasSelection: false, state: &state), .consume)
-        XCTAssertEqual(resolve(38, chars: "j", hasSelection: false, state: &state), .perform(.scrollLines(1), count: 1))
+        XCTAssertEqual(resolve(38, chars: "j", hasSelection: false, state: &state), .consume)
         XCTAssertEqual(state, TerminalKeyboardCopyModeInputState())
+
+        var cursorVisibleState = TerminalKeyboardCopyModeInputState()
+        XCTAssertEqual(resolve(16, chars: "y", hasSelection: false, state: &cursorVisibleState), .consume)
+        XCTAssertEqual(
+            resolve(38, chars: "j", hasSelection: false, cursorVisible: true, state: &cursorVisibleState),
+            .perform(.moveCursor(.down), count: 1)
+        )
+        XCTAssertEqual(cursorVisibleState, TerminalKeyboardCopyModeInputState())
     }
 
     func testSearchAndPromptMotionsUseCounts() {
@@ -1148,6 +1241,259 @@ final class TerminalKeyboardCopyModeResolveTests: XCTestCase {
         var searchState = TerminalKeyboardCopyModeInputState()
         XCTAssertEqual(resolve(18, chars: "2", hasSelection: false, state: &searchState), .consume)
         XCTAssertEqual(resolve(45, chars: "n", hasSelection: false, state: &searchState), .perform(.searchNext, count: 2))
+    }
+
+    func testPromptMotionsPreserveVisualModeActionShape() {
+        var visualState = TerminalKeyboardCopyModeInputState()
+        XCTAssertEqual(resolve(20, chars: "4", hasSelection: true, state: &visualState), .consume)
+        XCTAssertEqual(
+            resolve(30, chars: "]", modifiers: [.shift], hasSelection: true, state: &visualState),
+            .perform(.jumpToPrompt(1), count: 4)
+        )
+
+        var lineVisualState = TerminalKeyboardCopyModeInputState()
+        XCTAssertEqual(resolve(18, chars: "2", hasSelection: true, state: &lineVisualState), .consume)
+        XCTAssertEqual(
+            resolve(33, chars: "[", modifiers: [.shift], hasSelection: true, state: &lineVisualState),
+            .perform(.jumpToPrompt(-1), count: 2)
+        )
+    }
+
+    func testPromptJumpReanchorPlanUsesPromptColumnOutsideLineMode() {
+        XCTAssertEqual(
+            terminalKeyboardCopyModePromptJumpReanchorPlan(
+                isVisualActive: false,
+                isLineSelection: false,
+                promptRow: 6,
+                promptColumn: 9
+            ),
+            .moveCursor(row: 6, column: 9)
+        )
+        XCTAssertEqual(
+            terminalKeyboardCopyModePromptJumpReanchorPlan(
+                isVisualActive: true,
+                isLineSelection: false,
+                promptRow: 4,
+                promptColumn: 7
+            ),
+            .extendSelection(row: 4, column: 7)
+        )
+        XCTAssertEqual(
+            terminalKeyboardCopyModePromptJumpReanchorPlan(
+                isVisualActive: true,
+                isLineSelection: true,
+                promptRow: 3,
+                promptColumn: 11
+            ),
+            .extendLineSelection(row: 3)
+        )
+    }
+
+    func testProjectedCursorWrapsAcrossRowsForCollapsedVisualSelection() {
+        XCTAssertEqual(
+            terminalKeyboardCopyModeProjectedCursor(
+                row: 5,
+                column: 0,
+                direction: .left,
+                repeatCount: 1,
+                maxRow: 9,
+                maxColumn: 11,
+                canScrollUp: true,
+                canScrollDown: true
+            ),
+            .init(row: 4, column: 11)
+        )
+        XCTAssertEqual(
+            terminalKeyboardCopyModeProjectedCursor(
+                row: 2,
+                column: 11,
+                direction: .right,
+                repeatCount: 1,
+                maxRow: 9,
+                maxColumn: 11,
+                canScrollUp: true,
+                canScrollDown: true
+            ),
+            .init(row: 3, column: 0)
+        )
+    }
+
+    func testProjectedCursorDoesNotWrapAtScrollbackBoundaries() {
+        XCTAssertEqual(
+            terminalKeyboardCopyModeProjectedCursor(
+                row: 0,
+                column: 0,
+                direction: .left,
+                repeatCount: 1,
+                maxRow: 9,
+                maxColumn: 11,
+                canScrollUp: false,
+                canScrollDown: true
+            ),
+            .init(row: 0, column: 0)
+        )
+        XCTAssertEqual(
+            terminalKeyboardCopyModeProjectedCursor(
+                row: 9,
+                column: 11,
+                direction: .right,
+                repeatCount: 1,
+                maxRow: 9,
+                maxColumn: 11,
+                canScrollUp: true,
+                canScrollDown: false
+            ),
+            .init(row: 9, column: 11)
+        )
+    }
+
+    func testCursorMovePlanRequestsViewportScrollWhenWrappingAcrossHistoryEdges() {
+        XCTAssertEqual(
+            terminalKeyboardCopyModeCursorMovePlan(
+                row: 0,
+                column: 0,
+                direction: .left,
+                repeatCount: 1,
+                maxRow: 9,
+                maxColumn: 11,
+                canScrollUp: true,
+                canScrollDown: true
+            ),
+            .init(row: 0, column: 11, scrollDelta: -1)
+        )
+        XCTAssertEqual(
+            terminalKeyboardCopyModeCursorMovePlan(
+                row: 9,
+                column: 11,
+                direction: .right,
+                repeatCount: 1,
+                maxRow: 9,
+                maxColumn: 11,
+                canScrollUp: true,
+                canScrollDown: true
+            ),
+            .init(row: 9, column: 0, scrollDelta: 1)
+        )
+    }
+
+    func testCursorMovePlanMatchesVerticalScrollRemainder() {
+        XCTAssertEqual(
+            terminalKeyboardCopyModeCursorMovePlan(
+                row: 1,
+                column: 4,
+                direction: .up,
+                repeatCount: 3,
+                maxRow: 9,
+                maxColumn: 11,
+                canScrollUp: true,
+                canScrollDown: true
+            ),
+            .init(row: 0, column: 4, scrollDelta: -2)
+        )
+        XCTAssertEqual(
+            terminalKeyboardCopyModeCursorMovePlan(
+                row: 8,
+                column: 4,
+                direction: .down,
+                repeatCount: 3,
+                maxRow: 9,
+                maxColumn: 11,
+                canScrollUp: true,
+                canScrollDown: true
+            ),
+            .init(row: 9, column: 4, scrollDelta: 2)
+        )
+    }
+
+    func testSelectionModeStateTransitions() {
+        XCTAssertEqual(
+            terminalKeyboardCopyModeSelectionModeState(
+                current: .init(visualActive: false, visualLineActive: false),
+                action: .startSelection
+            ),
+            .init(visualActive: true, visualLineActive: false)
+        )
+        XCTAssertEqual(
+            terminalKeyboardCopyModeSelectionModeState(
+                current: .init(visualActive: true, visualLineActive: false),
+                action: .startLineSelection
+            ),
+            .init(visualActive: false, visualLineActive: true)
+        )
+        XCTAssertEqual(
+            terminalKeyboardCopyModeSelectionModeState(
+                current: .init(visualActive: false, visualLineActive: true),
+                action: .clearSelection
+            ),
+            .init(visualActive: false, visualLineActive: false)
+        )
+        XCTAssertNil(
+            terminalKeyboardCopyModeSelectionModeState(
+                current: .init(visualActive: true, visualLineActive: false),
+                action: .moveCursor(.left)
+            )
+        )
+    }
+
+    func testSelectionActionPlanTransitions() {
+        XCTAssertEqual(
+            terminalKeyboardCopyModeSelectionActionPlan(
+                current: .init(visualActive: false, visualLineActive: false),
+                action: .startSelection
+            ),
+            .init(
+                nextModeState: .init(visualActive: true, visualLineActive: false),
+                restoreCursorSelection: true,
+                clearSelectionFirst: false,
+                startsLineSelectionFromCurrentCursor: false,
+                convertsExistingVisualSelectionToLineMode: false
+            )
+        )
+        XCTAssertEqual(
+            terminalKeyboardCopyModeSelectionActionPlan(
+                current: .init(visualActive: true, visualLineActive: false),
+                action: .startLineSelection
+            ),
+            .init(
+                nextModeState: .init(visualActive: false, visualLineActive: true),
+                restoreCursorSelection: false,
+                clearSelectionFirst: false,
+                startsLineSelectionFromCurrentCursor: false,
+                convertsExistingVisualSelectionToLineMode: true
+            )
+        )
+        XCTAssertEqual(
+            terminalKeyboardCopyModeSelectionActionPlan(
+                current: .init(visualActive: false, visualLineActive: false),
+                action: .startLineSelection
+            ),
+            .init(
+                nextModeState: .init(visualActive: false, visualLineActive: true),
+                restoreCursorSelection: false,
+                clearSelectionFirst: false,
+                startsLineSelectionFromCurrentCursor: true,
+                convertsExistingVisualSelectionToLineMode: false
+            )
+        )
+        XCTAssertEqual(
+            terminalKeyboardCopyModeSelectionActionPlan(
+                current: .init(visualActive: false, visualLineActive: true),
+                action: .clearSelection
+            ),
+            .init(
+                nextModeState: .init(visualActive: false, visualLineActive: false),
+                restoreCursorSelection: true,
+                clearSelectionFirst: true,
+                startsLineSelectionFromCurrentCursor: false,
+                convertsExistingVisualSelectionToLineMode: false
+            )
+        )
+        XCTAssertNil(
+            terminalKeyboardCopyModeSelectionActionPlan(
+                current: .init(visualActive: false, visualLineActive: false),
+                action: .moveCursor(.left)
+            )
+        )
     }
 
     func testInvalidKeyClearsPendingState() {
@@ -1183,8 +1529,16 @@ final class TerminalKeyboardCopyModeResolveTests: XCTestCase {
     func testPendingGCancelledByOtherKey() {
         var state = TerminalKeyboardCopyModeInputState()
         XCTAssertEqual(resolve(5, chars: "g", hasSelection: false, state: &state), .consume)
-        XCTAssertEqual(resolve(38, chars: "j", hasSelection: false, state: &state), .perform(.scrollLines(1), count: 1))
+        XCTAssertEqual(resolve(38, chars: "j", hasSelection: false, state: &state), .consume)
         XCTAssertEqual(state, TerminalKeyboardCopyModeInputState())
+
+        var cursorVisibleState = TerminalKeyboardCopyModeInputState()
+        XCTAssertEqual(resolve(5, chars: "g", hasSelection: false, state: &cursorVisibleState), .consume)
+        XCTAssertEqual(
+            resolve(38, chars: "j", hasSelection: false, cursorVisible: true, state: &cursorVisibleState),
+            .perform(.moveCursor(.down), count: 1)
+        )
+        XCTAssertEqual(cursorVisibleState, TerminalKeyboardCopyModeInputState())
     }
 
     func testShiftGStillWorksImmediately() {
